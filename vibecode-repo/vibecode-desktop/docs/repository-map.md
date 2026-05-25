@@ -1,9 +1,10 @@
-# Repository Map — v10.0
+# Repository Map — v11.0
 
-**Phase 8 — Plugin Architecture**
-**Last updated:** 2025-05-26
+**Phase 9 — Multi-Window Architecture**
+**Last updated:** 2025-05-27
 
-> VibeCode Desktop IDE — AI-native desktop IDE with platform extensibility.
+> VibeCode Desktop IDE — AI-native desktop IDE with platform extensibility and
+> workspace multiplicity.
 > This document provides the authoritative map of every module, its dependencies,
 > initialization contract, and role within the system.
 
@@ -26,11 +27,17 @@ vibecode-desktop/
         ├── runtime/
         ├── supervision/
         ├── observability/
-        └── plugins/                  (NEW — Phase 8)
-            ├── plugin-manager.ts
-            ├── plugin-sandbox.ts
-            ├── plugin-api.ts
-            ├── plugin-registry.ts
+        ├── plugins/                  (Phase 8)
+        │   ├── plugin-manager.ts
+        │   ├── plugin-sandbox.ts
+        │   ├── plugin-api.ts
+        │   ├── plugin-registry.ts
+        │   └── index.ts
+        └── window/                   (NEW — Phase 9)
+            ├── window-manager.ts
+            ├── window-handle.ts
+            ├── ipc-router.ts
+            ├── window-session.ts
             └── index.ts
 ```
 
@@ -89,6 +96,15 @@ vibecode-desktop/
 | `plugin-sandbox.ts` | `src/system/plugins/plugin-sandbox.ts` | `kernel` | lazy-ready | Node.js vm sandbox providing JavaScript isolation for plugin code. Implements mediated require (allowlisted modules only), resource limits (heap size, CPU time, IPC rate), and capability enforcement through the PluginAPI proxy. Plugin crashes are caught and reported without propagating to the host process. |
 | `plugin-api.ts` | `src/system/plugins/plugin-api.ts` | `kernel` | lazy-ready | Typed API surface exposed to plugins inside the sandbox. Provides scoped file-system access, typed IPC channels, command registration and execution, telemetry recording, and UI contribution registration. All API calls are capability-gated — a plugin can only access capabilities declared in its manifest and approved by the user. |
 | `plugin-registry.ts` | `src/system/plugins/plugin-registry.ts` | `kernel` | lazy-ready | Manifest parsing and capability registration. Reads `vibecode-plugin.json` manifests, validates them against the schema, registers declared capabilities and contribution points, manages trust levels (standard/trusted/restricted), and maintains the active plugin catalog. Supports plugin discovery by scanning configured directories. |
+
+### Window — `src/system/window/` (4 modules)
+
+| Module | Path | Dependencies | Init Priority | Description |
+|--------|------|-------------|---------------|-------------|
+| `window-manager.ts` | `src/system/window/window-manager.ts` | `kernel`, `window-handle`, `ipc-router`, `window-session` | eager | Window lifecycle coordinator. Manages the full lifecycle of all application windows: creating, loading, ready, focused, blurred, minimizing, minimized, closing, closed. Enforces maximum window count (default: 10). Implements graceful shutdown ordering: secondary windows close first, then panels, then dialogs, then the main window. Integrates with ServiceRegistry, tray, PluginManager, telemetry, and audit log. |
+| `window-handle.ts` | `src/system/window/window-handle.ts` | `kernel` | lazy-ready | Per-window state and IPC handle. Each window is represented by a WindowHandle that encapsulates the BrowserWindow reference, window ID, role, lifecycle state, and scoped state (open files, cursor positions, layout). Provides typed IPC methods scoped to the window's renderer process. Handles focus/blur transitions, minimization state, and close confirmation. |
+| `ipc-router.ts` | `src/system/window/ipc-router.ts` | `kernel`, `window-handle` | eager | Multi-window IPC routing. Extends the Kernel's IPC layer with per-window handler registration, broadcast messaging, global first-responder pattern, and window-to-window message routing. Enriches every IPC message with window context (windowId, windowRole, traceId, timestamp). Implements broadcast debouncing to prevent message storms. |
+| `window-session.ts` | `src/system/window/window-session.ts` | `kernel`, `window-handle` | lazy-ready | Window state persistence and crash recovery. Serializes window-scoped state (open files, cursor positions, layout, terminal instances) to disk using atomic writes. Restores window sessions on startup when `restoreWindowSessions` is enabled. Integrates with crash-recovery to preserve state on renderer crashes. Sessions are stored per-window in the configured `windowSessionPath`. |
 
 ---
 
@@ -170,7 +186,118 @@ The `vibecode-plugin.json` manifest defines every plugin's identity, capabilitie
 
 ---
 
-## 7. Performance Configuration Options
+## 7. Window Roles
+
+| Role | Max Count | Lifecycle | Can Be Focused | Persists in Session | Description |
+|------|-----------|-----------|----------------|---------------------|-------------|
+| `main` | 1 | Application lifetime; closing triggers quit | Always | Yes | Primary workspace window. Created at startup. Holds the main menu and determines application lifecycle. |
+| `secondary` | 8 | Independent; closed by user or shutdown | Yes | Yes | Additional workspace windows with full editor capabilities. Each has its own renderer, file tabs, and layout. |
+| `dialog` | Unlimited | Modal or modeless; auto-close on parent | Yes (if modeless) | No | Temporary windows for user interaction: settings, about, notifications, confirmation dialogs. |
+| `panel` | 4 | Tied to parent; closed with parent | Yes | No | Detached panels: terminal, output, problems, debug console. Share state with parent window. |
+| `devtools` | 1 per window | Toggle only; ephemeral | No | No | Chromium DevTools for renderer debugging. Not counted in window total. Not restored on restart. |
+
+---
+
+## 8. IPC Routing Rules
+
+### Per-Window Routing
+
+Messages that are specific to a single window are routed through that window's registered handler. The IpcRouter maintains a `Map<WindowId, Map<string, IpcHandler>>` that maps each window to its set of channel handlers.
+
+| Channel Pattern | Route Target | Example |
+|-----------------|-------------|---------|
+| `editor:<verb>` | Sending window only | `editor:openFile`, `editor:save`, `editor:closeTab` |
+| `terminal:<verb>` | Sending window only | `terminal:create`, `terminal:write`, `terminal:resize` |
+| `search:<verb>` | Sending window only | `search:query`, `search:replace`, `search:clear` |
+
+### Broadcast Routing
+
+Messages that affect all windows are broadcast through the IpcRouter to every active renderer. Broadcasts are debounced at 16ms intervals to prevent message storms.
+
+| Channel Pattern | Direction | Example |
+|-----------------|-----------|---------|
+| `state:<domain>:changed` | Main → All renderers | `state:theme:changed`, `state:settings:changed` |
+| `plugin:<id>:state` | Main → All renderers | `plugin:com.example.linter:state` |
+| `workspace:updated` | Main → All renderers | Workspace file list changed |
+
+### Global First-Responder
+
+Messages that should be handled by exactly one window use the global first-responder pattern. The first window to register a handler for the channel receives the message.
+
+| Channel Pattern | Handler | Example |
+|-----------------|---------|---------|
+| `file:open` | Focused window or main window | Open a file from OS file association |
+| `url:open` | Focused window or main window | Open a URL from external link |
+
+### Message Enrichment Fields
+
+Every IPC message is enriched with the following fields before routing:
+
+| Field | Type | Source | Description |
+|-------|------|--------|-------------|
+| `windowId` | `WindowId` | WindowHandle | Unique identifier for the sending window |
+| `windowRole` | `WindowRole` | WindowHandle | Role of the sending window (main, secondary, etc.) |
+| `traceId` | `string` | IpcRouter | Distributed tracing correlation ID |
+| `timestamp` | `TimestampMs` | IpcRouter | Message send time in milliseconds since epoch |
+
+---
+
+## 9. State Partitioning
+
+### Window-Scoped State
+
+State that is independent per window. Changes in one window do not affect other windows. Stored in WindowSession and persisted per-window.
+
+| State Key | Type | Persisted | Description |
+|-----------|------|-----------|-------------|
+| `openFiles` | `FilePath[]` | Yes | List of open file tabs |
+| `activeFile` | `FilePath | null` | Yes | Currently active file tab |
+| `cursors` | `Map<FilePath, CursorState>` | Yes | Cursor position per file (line, column, scroll) |
+| `layout` | `EditorLayout` | Yes | Split editor layout, panel sizes, sidebar state |
+| `terminals` | `TerminalState[]` | Yes | Active terminals, shell type, working directory |
+| `searchState` | `SearchState | null` | Yes | Current search query, results, replace state |
+| `viewState` | `ViewState` | Yes | Collapsed panels, zoom level, visible sidebars |
+| `unsavedChanges` | `Map<FilePath, boolean>` | Yes | Tracks which files have unsaved modifications |
+
+### Global State
+
+State that is shared across all windows. Changes propagate to all windows via IpcRouter broadcast. Stored in Kernel StateStore.
+
+| State Key | Type | Storage | Description |
+|-----------|------|---------|-------------|
+| `settings` | `UserSettings` | Kernel StateStore | All user preferences and editor configuration |
+| `theme` | `ThemeConfig` | Kernel StateStore | Active theme, icon theme, font customization |
+| `keybindings` | `KeybindingMap` | Kernel StateStore | Custom keybindings and command palette entries |
+| `pluginRegistry` | `PluginRegistryState` | PluginRegistry | Installed plugins, activation state, capabilities |
+| `recentWorkspaces` | `WorkspaceInfo[]` | Kernel StateStore | Recently opened workspaces and trust status |
+| `globalPluginState` | `Map<PluginId, unknown>` | PluginManager | Plugin-contributed settings and global state |
+
+---
+
+## 10. Multi-Window Configuration
+
+### BootConfig Fields
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `maxWindows` | `number` | `10` | Maximum concurrent windows across all roles. Enforced by WindowManager before creating a new window. |
+| `mainWindowBounds` | `{ x?: number; y?: number; width: number; height: number }` | `{ width: 1200, height: 800 }` | Initial size and position for the main window. Secondary windows inherit these bounds with an offset. |
+| `restoreWindowSessions` | `boolean` | `true` | Whether to restore secondary windows from the previous session on startup. Main window always restores. |
+| `windowSessionPath` | `string` | `{userData}/window-sessions` | Directory for per-window session state files. Each window gets a file named `{windowId}.session.json`. |
+| `ipcBroadcastDebounceMs` | `number` | `16` | Debounce interval for broadcast messages sent by the IpcRouter. Prevents rapid-fire updates from flooding renderers. |
+| `gracefulShutdownTimeoutMs` | `number` | `5000` | Timeout for each window to complete its shutdown sequence before force-closing. |
+
+### Environment Variables
+
+| Variable | Overrides | Description |
+|----------|-----------|-------------|
+| `VIBECODE_MAX_WINDOWS` | `maxWindows` | Set the maximum concurrent window count. Useful for testing with reduced limits. |
+| `VIBECODE_NO_SESSION_RESTORE` | `restoreWindowSessions` | Disable window session restoration on startup. Useful for debugging clean-start scenarios. |
+| `VIBECODE_WINDOW_SESSION_PATH` | `windowSessionPath` | Override the directory for window session storage. |
+
+---
+
+## 11. Performance Configuration Options
 
 ### Kernel BootConfig Tunables
 
@@ -216,7 +343,7 @@ The `vibecode-plugin.json` manifest defines every plugin's identity, capabilitie
 
 ---
 
-## 8. Lazy Initialization Triggers
+## 12. Lazy Initialization Triggers
 
 All modules below `P1 — early` are lazily initialized on first access. The trigger for each module is listed below.
 
@@ -272,9 +399,18 @@ All modules below `P1 — early` are lazily initialized on first access. The tri
 | `plugin-api.ts` | First plugin activation that requires API surface |
 | `plugin-registry.ts` | First plugin directory scan or manifest read |
 
+### Window (NEW — Phase 9)
+
+| Module | Trigger |
+|--------|---------|
+| `window-manager.ts` | Process start (always immediate — eager singleton) |
+| `window-handle.ts` | First window creation by WindowManager |
+| `ipc-router.ts` | Process start (always immediate — eager singleton) |
+| `window-session.ts` | First window reaching `ready` state or session restoration on startup |
+
 ---
 
-## 9. Notable Module Notes
+## 13. Notable Module Notes
 
 ### Kernel Notes
 
@@ -318,24 +454,32 @@ All modules below `P1 — early` are lazily initialized on first access. The tri
 - **plugin-api.ts**: Every API method on the proxy object performs a capability check before execution. If a plugin calls `api.fs.readFile()` but has not declared the `fs` capability in its manifest, a `CapabilityDeniedError` is thrown. This is a design decision to fail loudly rather than silently deny.
 - **plugin-registry.ts**: Manifest validation uses JSON Schema with additional semantic checks beyond the schema: `name` must match the directory name, `version` must be valid semver, `activationEvents` must be non-empty, and `capabilities` must reference known capability identifiers. Invalid manifests cause the plugin to be marked as `invalid` and skipped during activation.
 
----
+### Window Notes (NEW — Phase 9)
 
-## 10. Module Count Summary
-
-| Subsystem | Modules | Init Priority P0 | Init Priority P1 | Lazy-Ready |
-|-----------|---------|-------------------|-------------------|------------|
-| Kernel | 6 | 3 | 3 | 0 |
-| Runtime | 7 | 0 | 0 | 7 |
-| Supervision | 5 | 0 | 1 | 4 |
-| Observability | 5 | 0 | 1 | 4 |
-| Plugins | 4 | 0 | 0 | 4 |
-| **Total** | **27** | **3** | **5** | **19** |
-
-- **Total modules:** 27
-- **Operational modules** (P0 + P1): 8 (3 critical + 5 early)
-- **Lazy-initialized modules:** 19
-- **Phase 8 additions:** 4 plugin modules, 5 BootConfig tunables, 7 API capabilities, 1 manifest schema, 3 directory locations
+- **window-manager.ts**: The WindowManager enforces a strict maximum window count (default: 10). Attempting to create a window beyond this limit throws a `WindowLimitError`. The graceful shutdown ordering is: (1) close all panels (reverse creation order per parent), (2) close all secondary windows (reverse creation order), (3) close dialog windows, (4) close the main window, (5) quit the application. This ordering ensures that user data is preserved as long as possible during shutdown.
+- **window-handle.ts**: Each WindowHandle encapsulates a BrowserWindow reference and provides typed IPC methods scoped to that window's renderer. The handle tracks window-scoped state (open files, cursor positions, layout) and persists it through WindowSession. If the BrowserWindow is destroyed (e.g., renderer crash), the handle enters an error state and attempts recovery through the crash-recovery module.
+- **ipc-router.ts**: The IpcRouter extends the Kernel's IPC layer with three routing patterns: per-window (message handled by sending window's handler only), broadcast (message sent to all active renderers), and global first-responder (message handled by first registered handler). Every message is enriched with window context (windowId, windowRole, traceId, timestamp) before routing. Broadcast messages are debounced at 16ms intervals.
+- **window-session.ts**: Window sessions are stored as individual JSON files in the configured `windowSessionPath`. Each file is named `{windowId}.session.json` and contains the window's scoped state. Sessions use atomic writes (write-to-temp → rename) to prevent corruption on crash. On startup, if `restoreWindowSessions` is enabled, the WindowManager reads all session files and recreates windows in the order they were created in the previous session.
 
 ---
 
-*End of Repository Map v10.0 — Phase 8 Plugin Architecture*
+## 14. Module Count Summary
+
+| Subsystem | Modules | Init Priority P0 | Init Priority P1 | Lazy-Ready | Lazy-Window | Lazy-Idle |
+|-----------|---------|-------------------|-------------------|------------|-------------|-----------|
+| Kernel | 6 | 3 | 3 | 0 | 0 | 0 |
+| Runtime | 7 | 0 | 0 | 7 | 0 | 0 |
+| Supervision | 5 | 0 | 1 | 4 | 0 | 0 |
+| Observability | 5 | 0 | 1 | 4 | 0 | 0 |
+| Plugins | 4 | 0 | 0 | 4 | 0 | 0 |
+| Window | 4 | 2 | 0 | 2 | 0 | 0 |
+| **Total** | **31** | **5** | **5** | **21** | **0** | **0** |
+
+- **Total modules:** 31
+- **Operational modules** (P0 + P1): 10 (5 critical + 5 early)
+- **Lazy-initialized modules:** 21
+- **Phase 9 additions:** 4 window modules, 6 BootConfig tunables, 5 window roles, 3 environment variables, 2 state partitioning categories
+
+---
+
+*End of Repository Map v11.0 — Phase 9 Multi-Window Architecture*

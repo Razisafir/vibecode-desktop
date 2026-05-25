@@ -1,7 +1,7 @@
-# System Philosophy — v10.0
+# System Philosophy — v11.0
 
-**Phase 8 — Plugin Architecture**
-**Last updated:** 2025-05-26
+**Phase 9 — Multi-Window Architecture**
+**Last updated:** 2025-05-27
 
 ---
 
@@ -18,17 +18,18 @@
 2. [Type Safety — Deep Dive](#2-type-safety--deep-dive)
 3. [Performance as an Architectural Concern — Deep Dive](#3-performance-as-an-architectural-concern--deep-dive)
 4. [The Plugin Paradox — Extensibility AND Security](#4-the-plugin-paradox--extensibility-and-security)
-5. [Dependency Inversion — The tray.ts Case Study](#5-dependency-inversion--the-trayts-case-study)
-6. [Composition Over Inheritance — Pattern Reference](#6-composition-over-inheritance--pattern-reference)
-7. [Single Source of Truth — kernel/types.ts](#7-single-source-of-truth--kerneltypsts)
-8. [Measurement and Observability](#8-measurement-and-observability)
-9. [Phase History](#9-phase-history)
+5. [The Multi-Window Challenge — Multiplicity AND Coherence](#5-the-multi-window-challenge--multiplicity-and-coherence)
+6. [Dependency Inversion — The tray.ts Case Study](#6-dependency-inversion--the-trayts-case-study)
+7. [Composition Over Inheritance — Pattern Reference](#7-composition-over-inheritance--pattern-reference)
+8. [Single Source of Truth — kernel/types.ts](#8-single-source-of-truth--kerneltypsts)
+9. [Measurement and Observability](#9-measurement-and-observability)
+10. [Phase History](#10-phase-history)
 
 ---
 
 ## 1. Core Principles
 
-These ten principles are non-negotiable. They are not aspirations — they are constraints.
+These eleven principles are non-negotiable. They are not aspirations — they are constraints.
 Every architectural decision, every code review, every design document must be evaluated against them.
 If a proposal violates a principle, the proposal changes, not the principle.
 
@@ -171,6 +172,23 @@ The deeper implication is architectural: isolation is not a feature of the plugi
 
 ---
 
+### Principle #11: Windows as Isolated Workspaces
+
+Each window is an independent workspace with shared identity. Windows share global concerns (settings, theme, keybindings, plugin registry) but maintain independent state (open files, cursor positions, layout, terminal instances). A crash in one window must not corrupt the state of another window. A change to global state in one window must be reflected in all windows. This dual nature — independent operation with shared identity — is the defining architectural constraint of the multi-window system.
+
+This means:
+- Window-scoped state is isolated: each window maintains its own open files, cursors, layout, and terminal instances. These are stored in WindowSession and never cross window boundaries.
+- Global state is synchronized: settings, theme, keybindings, and plugin registry are shared across all windows. Changes propagate via IpcRouter broadcast.
+- Crash boundaries are per-window: if a renderer process crashes, only that window is affected. The WindowManager can recreate the window from its persisted session while other windows continue operating normally.
+- The maximum window count is bounded and enforced: the WindowManager rejects window creation requests beyond the configured limit (default: 10). Each renderer consumes ~50-100MB, and unbounded window creation would degrade performance and risk out-of-memory conditions.
+- Shutdown is ordered and deterministic: secondary windows close first, then panels, then dialogs, then the main window. This ordering ensures user data is preserved as long as possible.
+
+The philosophical commitment is that workspace multiplicity must not compromise workspace integrity. Adding a second window should not make the first window less reliable, less responsive, or less secure. Each window is a first-class citizen that happens to share global identity with other windows. The architecture must never allow a misbehaving window to destabilize the entire application, just as the plugin architecture must never allow a misbehaving plugin to compromise the host.
+
+The deeper implication is that isolation and coherence are not opposing forces — they are complementary constraints. Isolation ensures that each window can fail independently. Coherence ensures that global state changes are consistently applied. The architecture achieves both by making the isolation boundary explicit (window-scoped state) and the coherence mechanism explicit (IpcRouter broadcast with debouncing).
+
+---
+
 ## 2. Type Safety — Deep Dive
 
 Type safety in VibeCode is not a gradient — it is a binary. Either the type system enforces a constraint, or a runtime guard does. There is no third option. "We trust the developer" is not a constraint; it is an abdication of responsibility.
@@ -193,6 +211,11 @@ kernel/types.ts
 ├── PluginAPIv1                 // Plugin API surface contract
 ├── ResourceLimits              // Per-plugin resource constraints
 ├── ContributionPoint           // Declarative UI contribution type
+├── WindowState                 // Window lifecycle state enum
+├── WindowRole                  // Window role classification
+├── WindowId                    // Branded window identifier
+├── EnrichedIpcMessage          // IPC message with window context
+├── WindowSessionState          // Per-window persisted state
 └── ... (module-specific types)
 ```
 
@@ -482,7 +505,153 @@ The "degraded activation" pattern is critical. If a plugin that requests `fs` an
 
 ---
 
-## 5. Dependency Inversion — The tray.ts Case Study
+## 5. The Multi-Window Challenge — Multiplicity AND Coherence
+
+### The Challenge
+
+The most useful desktop application is the one that lets you work on multiple things at once. The most reliable desktop application is the one that does one thing at a time. These goals are in direct tension: every additional window is an additional renderer process that can crash, consume memory, and compete for CPU time. Every shared state change must propagate to all windows consistently. Every window closure must be coordinated to prevent data loss. And every window must operate independently enough that a crash in one does not take down the others.
+
+This challenge is not unique to VibeCode. Every multi-window desktop application faces it: the web browser (each tab is effectively a window), the IDE (multiple editors), the terminal multiplexer (multiple sessions). The naive resolution is to treat each window as a completely independent process with no shared state. But this fails because users expect consistency: changing the theme in one window should change it in all windows. The other naive resolution is to treat all windows as views into a single state. But this fails because each window has independent content: the files open in Window A are not the files open in Window B.
+
+VibeCode resolves the challenge through a clear partitioning of state into window-scoped and global categories, mediated by the IpcRouter.
+
+### The Resolution
+
+VibeCode resolves the multi-window challenge through three architectural decisions:
+
+#### 1. Explicit State Partitioning
+
+State is explicitly categorized as either window-scoped or global at the type level. There is no ambiguous state. Every piece of state in the system belongs to one category or the other, and the categorization is enforced by the type system. Window-scoped state is stored in `WindowSession` and persists per-window. Global state is stored in the Kernel `StateStore` and propagates to all windows via `IpcRouter.broadcast()`.
+
+The key insight is that the partitioning must be explicit at the type level, not at the convention level. A `WindowState` type cannot accidentally contain global state, because the type system prevents it. A `GlobalState` type cannot accidentally contain window-scoped state, because the type system prevents it. This is the same philosophy as Principle #2: types are the architecture.
+
+#### 2. Crash Isolation Boundaries
+
+Each window runs in its own renderer process. If a renderer crashes, only that window is affected. The WindowManager detects the crash through the BrowserWindow `crashed` event, enters the window into an error state, and attempts recovery from the persisted WindowSession. Other windows continue operating normally throughout this process.
+
+This is the same isolation philosophy as the plugin system (Principle #10). Just as a plugin crash must not affect the host, a window crash must not affect other windows. The isolation boundary is the renderer process itself, enforced by the operating system's process isolation.
+
+The practical consequence is that window state must be persisted proactively, not just on close. If a renderer crashes without warning, the last persisted state is all that survives. WindowSession persists state on every significant change (file open, file close, cursor move, layout change) using atomic writes to prevent corruption.
+
+#### 3. Coordinated Shutdown
+
+When the application shuts down, windows must close in a specific order to prevent data loss. The ordering is: (1) close all panels (they share their parent's state), (2) close all secondary windows (reverse creation order, giving each a chance to save), (3) close dialog windows, (4) close the main window (last, because it controls the application lifecycle), (5) quit the application.
+
+Each window in the closing sequence is given a configurable timeout (default: 5 seconds) to complete its shutdown. If a window does not respond within the timeout, it is force-closed and a warning is logged. This is the same timeout pattern used in plugin deactivation: give the component a chance to clean up, but do not let it block the shutdown indefinitely.
+
+### Code Examples
+
+#### WindowManager Coordination
+
+The WindowManager coordinates window creation, focus, and shutdown. It is the single authority for window lifecycle — no other module may create or close windows directly.
+
+```typescript
+// window-manager.ts — Window lifecycle coordination
+class WindowManager {
+  private windows: Map<WindowId, WindowHandle> = new Map();
+  private readonly MAX_WINDOWS: number;
+
+  async createWindow(config: WindowConfig): Promise<WindowHandle> {
+    if (this.windows.size >= this.MAX_WINDOWS) {
+      throw new WindowLimitError(this.MAX_WINDOWS);
+    }
+
+    const handle = new WindowHandle(
+      generateWindowId(),
+      config.role,
+      config.parentId,
+    );
+
+    this.windows.set(handle.id, handle);
+    this.ipcRouter.registerWindow(handle.id, handle);
+    await handle.load(config.url);
+
+    return handle;
+  }
+
+  async shutdown(): Promise<void> {
+    // Ordered shutdown: panels → secondary → dialog → main
+    const ordered = this.getShutdownOrder();
+    for (const handle of ordered) {
+      await handle.close(this.gracefulShutdownTimeoutMs);
+      this.windows.delete(handle.id);
+      this.ipcRouter.unregisterWindow(handle.id);
+    }
+  }
+}
+```
+
+The `getShutdownOrder()` method returns windows in the correct closure sequence, ensuring that panels are closed before their parents, and secondary windows are closed before the main window. This deterministic ordering prevents the common failure mode where closing a parent window strands its children.
+
+#### IPC Router Enrichment
+
+Every IPC message is enriched with window context before being routed. This enrichment is automatic and transparent to the sender.
+
+```typescript
+// ipc-router.ts — Message enrichment and routing
+class IpcRouter {
+  private handlers: Map<WindowId, Map<string, IpcHandler>> = new Map();
+  private globalHandlers: Map<string, IpcHandler> = new Map();
+
+  route(message: RawIpcMessage): EnrichedIpcMessage {
+    const enriched: EnrichedIpcMessage = {
+      channel: message.channel,
+      windowId: message.senderWindowId,
+      windowRole: this.getRole(message.senderWindowId),
+      traceId: generateTraceId(),
+      timestamp: Date.now() as TimestampMs,
+      payload: message.payload,
+    };
+    return enriched;
+  }
+
+  async broadcast(channel: string, payload: unknown): Promise<void> {
+    for (const [windowId, handle] of this.handlers) {
+      await handle.send(channel, payload);
+    }
+  }
+}
+```
+
+The enrichment pattern ensures that every handler knows which window originated a message, what role that window has, and how to trace the message across the distributed system. This is the same traceability philosophy as Principle #9: observability is not optional.
+
+#### Window-Scoped State Access
+
+Window-scoped state is accessed through the WindowHandle, which provides typed getters and setters that automatically persist changes.
+
+```typescript
+// window-handle.ts — Window-scoped state access
+class WindowHandle {
+  private state: WindowSessionState;
+
+  get openFiles(): FilePath[] {
+    return this.state.openFiles;
+  }
+
+  async openFile(path: FilePath): Promise<void> {
+    this.state.openFiles.push(path);
+    this.state.unsavedChanges.set(path, false);
+    await this.session.persist(this.id, this.state);
+  }
+
+  async closeFile(path: FilePath): Promise<boolean> {
+    if (this.state.unsavedChanges.get(path)) {
+      const shouldClose = await this.confirmClose(path);
+      if (!shouldClose) return false;
+    }
+    this.state.openFiles = this.state.openFiles.filter(f => f !== path);
+    this.state.unsavedChanges.delete(path);
+    await this.session.persist(this.id, this.state);
+    return true;
+  }
+}
+```
+
+The WindowHandle acts as the boundary between the renderer process and the persisted session state. Every state mutation is immediately persisted through the WindowSession, ensuring that crash recovery can restore the window to its last known state. The `confirmClose` method for unsaved files is the last line of defense against data loss — it is called before any file is removed from the open files list, giving the user a chance to save.
+
+---
+
+## 6. Dependency Inversion — The tray.ts Case Study
 
 The Dependency Inversion Principle (DIP) states that high-level modules should not depend on low-level modules; both should depend on abstractions. In VibeCode, this principle is not a suggestion — it is a structural invariant enforced by the module graph.
 
@@ -535,7 +704,7 @@ This inversion has a practical benefit: it allows the host to change its interna
 
 ---
 
-## 6. Composition Over Inheritance — Pattern Reference
+## 7. Composition Over Inheritance — Pattern Reference
 
 Inheritance creates tight coupling: a subclass depends on its superclass's implementation, not just its interface. Composition creates loose coupling: an object depends on the interfaces of its collaborators, not their implementations.
 
@@ -632,7 +801,7 @@ This approach has three advantages over class inheritance:
 
 ---
 
-## 7. Single Source of Truth — kernel/types.ts
+## 8. Single Source of Truth — kernel/types.ts
 
 In a system of any size, the same concept appears in multiple places. `AppState` is used by the kernel, the renderer, the tests, and the documentation. If these representations drift — if the kernel has a state that the renderer does not handle — the system is broken.
 
@@ -660,6 +829,11 @@ The solution is a single source of truth: `kernel/types.ts`. Every type that cro
 | `PluginAPIv1` | plugins/plugin-api | Plugin API surface contract |
 | `ResourceLimits` | plugins/plugin-sandbox | Per-plugin resource constraints |
 | `ContributionPoint` | plugins/plugin-registry, runtime/menu, runtime/tray | Declarative UI contribution type |
+| `WindowState` | window/window-manager, window/window-handle | Window lifecycle state enum |
+| `WindowRole` | window/window-manager, window/window-handle | Window role classification |
+| `WindowId` | window/window-manager, window/ipc-router, window/window-session | Branded window identifier |
+| `EnrichedIpcMessage` | window/ipc-router, kernel/ipc | IPC message with window context |
+| `WindowSessionState` | window/window-session, window/window-handle | Per-window persisted state |
 
 ### 7.2 The Rule of One
 
@@ -679,7 +853,7 @@ There is one exception: `VibeCodeError` is a class, and it is exported from `ker
 
 ---
 
-## 8. Measurement and Observability
+## 9. Measurement and Observability
 
 A system that is not measured is a system that is not understood. VibeCode measures everything that matters, and it defines what matters in advance. Metrics are not discovered after deployment — they are designed before implementation.
 
@@ -755,9 +929,23 @@ Messages per second per plugin, tracked against `pluginIpcRateLimit`. IPC is the
 
 Which capabilities each plugin actually uses vs. requests. A plugin that requests `fs`, `network`, and `ipc` but only uses `fs` is overprivileged. Over time, this metric helps identify plugins that should have their capability declarations reduced. This is not a security enforcement mechanism — it is a diagnostic tool that helps plugin authors write more precise manifests and helps the platform team identify potential supply-chain risks (plugins that request more than they need).
 
+### 9.5 Phase 9 Extensions: Multi-Window Metrics
+
+The multi-window system introduces new observability dimensions that require dedicated metrics:
+
+- **Window count**: The number of active windows at any point in time, broken down by role (main, secondary, dialog, panel, devtools). This metric is critical for capacity planning and for detecting applications that are approaching the window limit. If the average window count is consistently above 7, the default limit of 10 may need to be increased or the user may need guidance on window management.
+
+- **Per-window IPC latency**: Each window's IPC round-trip time, measured independently. In a multi-window system, a single slow window should not be confused with a slow system. Per-window latency allows the performance monitor to identify which specific window is causing delays, enabling targeted investigation. Latency spikes in a single window may indicate a renderer that is overloaded with DOM updates or a plugin that is consuming excessive CPU in that window.
+
+- **Cross-window message volume**: The number of messages routed between windows per second. High cross-window message volume can indicate excessive coupling between windows (e.g., windows are synchronizing state that should be global, or windows are sending messages that should be handled by the main process). The IpcRouter logs this metric with tags for source and destination window IDs, enabling diagnosis of communication hotspots.
+
+- **Window session restoration time**: The time from session file read to window `ready` state during startup restoration. This metric is critical for understanding the user's perceived startup time when multiple windows are restored. If restoration time grows linearly with the number of windows, the restoration process may need to be parallelized.
+
+- **Window crash rate**: The rate at which renderer processes crash, broken down by window role. A high crash rate for secondary windows may indicate a bug in the multi-window IPC layer, while a high crash rate for panels may indicate that detached panels have insufficient error handling. Each crash is logged with the window ID, role, and last known state, enabling post-mortem analysis.
+
 ---
 
-## 9. Phase History
+## 10. Phase History
 
 | Phase | Name | Date | Key Changes |
 |-------|------|------|-------------|
@@ -769,6 +957,7 @@ Which capabilities each plugin actually uses vs. requests. A plugin that request
 | Phase 6 | Configuration | 2025-03-01 | Settings schema, workspace config, migration |
 | Phase 7 | Polish & Performance | 2025-04-15 | Performance budgets, telemetry pipeline, accessibility |
 | Phase 8 | Plugin Architecture | 2025-05-26 | Plugin system, sandbox, capability gating, contribution points, trust levels |
+| Phase 9 | Multi-Window Architecture | 2025-05-27 | Multi-window lifecycle, IPC routing, state partitioning, window roles, session persistence, graceful shutdown |
 
 ---
 

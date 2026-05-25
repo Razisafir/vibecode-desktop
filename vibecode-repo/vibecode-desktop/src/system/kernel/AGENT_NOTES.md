@@ -1,7 +1,7 @@
 # VibeCode Kernel — Agent Notes
 
 Version: 1.0.0
-Last Updated: Phase 8
+Last Updated: Phase 9
 
 ## Overview
 
@@ -60,3 +60,35 @@ provider abstractions. No runtime logic lives here — only interfaces and the
 - docs/repository-map.md → v10.0
 - docs/system-philosophy.md → v10.0
 - CHANGELOG.md → Phase 8 entry added
+
+---
+
+## Phase 9 — Multi-Window Architecture (2025-05-27)
+**Agent:** Delta (The Integrator)
+
+### Observations
+- Multi-window system introduces 4 new modules: window-manager, window-handle, ipc-router, window-session
+- WindowManager and IpcRouter are eager init — must be available before any window is created
+- WindowHandle and WindowSession are lazy-ready init
+- Window lifecycle state machine: creating → loading → ready → focused → blurred → minimizing → minimized → closing → closed → error
+- 5 window roles: main (1), secondary (8), dialog (unlimited), panel (4), devtools (1 per window)
+- Maximum 10 concurrent windows enforced by WindowManager
+- IPC routing supports 3 patterns: per-window, broadcast (debounced 16ms), global first-responder
+- State partitioned into window-scoped (WindowSession) and global (Kernel StateStore)
+- Every IPC message enriched with window context: windowId, windowRole, traceId, timestamp
+- Graceful shutdown ordering: panels → secondary → dialog → main
+- WindowSession uses atomic writes for persistence; restores on startup when enabled
+- New types in kernel/types.ts: WindowState, WindowRole, WindowId, EnrichedIpcMessage, WindowSessionState
+- BootConfig extended with: maxWindows, mainWindowBounds, restoreWindowSessions, windowSessionPath, ipcBroadcastDebounceMs, gracefulShutdownTimeoutMs
+- New Principle #11: Windows as Isolated Workspaces
+- Module count: 31 total (6+7+5+5+4+4)
+- Cross-layer imports: 5 base + 2 plugin-to-kernel + 3 window-to-kernel = 22 total
+- 4 internal window group imports (not cross-layer)
+- Window group imports from Kernel: config, logging, di (other services via DI)
+- Renderer memory: ~50-100MB per window
+
+### Documentation Updated
+- docs/architecture-overview.md → v11.0 (Phase 9 Multi-Window Architecture)
+- docs/repository-map.md → v11.0
+- docs/system-philosophy.md → v11.0
+- CHANGELOG.md → Phase 9 entry added

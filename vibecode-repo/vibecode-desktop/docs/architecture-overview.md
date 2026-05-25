@@ -1,7 +1,7 @@
-# Architecture Overview — v10.0
+# Architecture Overview — v11.0
 
-**Phase 8 — Plugin Architecture**
-**Last updated:** 2025-05-26
+**Phase 9 — Multi-Window Architecture**
+**Last updated:** 2025-05-27
 
 ---
 
@@ -12,12 +12,13 @@
 3. [Layer Descriptions](#layer-descriptions)
 4. [Dependency Graph](#dependency-graph)
 5. [Plugin System Architecture](#plugin-system-architecture)
-6. [Startup Sequence](#startup-sequence)
-7. [Cross-Layer Import Rules](#cross-layer-import-rules)
-8. [DI Patterns](#di-patterns)
-9. [Phase 7 — Performance Optimizations](#phase-7--performance-optimizations)
-10. [Known Issues](#known-issues)
-11. [Phase History](#phase-history)
+6. [Multi-Window Architecture](#multi-window-architecture)
+7. [Startup Sequence](#startup-sequence)
+8. [Cross-Layer Import Rules](#cross-layer-import-rules)
+9. [DI Patterns](#di-patterns)
+10. [Phase 7 — Performance Optimizations](#phase-7--performance-optimizations)
+11. [Known Issues](#known-issues)
+12. [Phase History](#phase-history)
 
 ---
 
@@ -25,16 +26,18 @@
 
 VibeCode is an AI-native desktop IDE — an AI-Native Desktop Operating Environment
 designed from the ground up for production-grade reliability, not a fork or reskin of
-any existing editor. The system comprises **27 modules** organized across a layered
+any existing editor. The system comprises **31 modules** organized across a layered
 architecture with clear dependency boundaries.
 
-As of Phase 8, the module count has grown from 23 to 27 with the introduction of the
-**Plugins** module group. The plugin system provides the platform extensibility
-framework, enabling third-party and first-party extensions to augment VibeCode's
-capabilities without compromising process isolation or security boundaries.
+As of Phase 9, the module count has grown from 27 to 31 with the introduction of the
+**Window** module group. The multi-window system provides workspace multiplicity,
+enabling users to work across multiple independent windows with shared identity,
+coordinated lifecycle, and partitioned state. Each window operates as an isolated
+workspace with its own renderer process, while sharing global concerns such as
+settings, theme, keybindings, and plugin registry.
 
-The architecture is organized into **four primary layers** plus a cross-cutting
-**Plugins** module group:
+The architecture is organized into **four primary layers** plus two cross-cutting
+module groups (**Plugins** and **Window**):
 
 | Layer          | Modules | Responsibility                                        |
 |----------------|---------|-------------------------------------------------------|
@@ -43,6 +46,7 @@ The architecture is organized into **four primary layers** plus a cross-cutting
 | Supervision    | 5       | Health monitoring, crash recovery, watchdog, metrics, process supervisor |
 | Observability  | 5       | Telemetry, tracing, error tracking, audit log, performance monitor |
 | **Plugins**    | 4       | Plugin lifecycle, sandboxing, API surface, manifest registry (Phase 8) |
+| **Window**     | 4       | Window lifecycle, IPC routing, session persistence, window handles (Phase 9) |
 
 The Kernel is always eager — every module initializes before the application window
 opens. Runtime splits between eager (editor) and lazy-window (terminal, git) groups.
@@ -50,6 +54,10 @@ Supervision and Observability are lazy-ready and lazy-idle respectively, deferri
 initialization until after `app.ready`. Plugins form a **cross-cutting** module group
 that sits alongside the Application layer and consumes Kernel services through the
 Service interface; they are initialized in the lazy-ready phase alongside Supervision.
+The Window module group is **eager** — the WindowManager must be available before any
+window is created, and it is registered as an eager singleton in the DI container.
+The IpcRouter is also eager because it must be in place before any renderer process
+sends its first message.
 
 ---
 
@@ -58,6 +66,12 @@ Service interface; they are initialized in the lazy-ready phase alongside Superv
 ```
 ┌─────────────────────────────────────────────────────┐
 │                    APPLICATION                       │
+├─────────────────────────────────────────────────────┤
+│       WINDOW (4 modules — Phase 9)                   │
+│   window-manager · window-handle                     │
+│   ipc-router · window-session                        │
+│   ── eager group (WindowManager + IpcRouter) ──       │
+│   ── lazy-ready (WindowHandle, WindowSession) ──      │
 ├─────────────────────────────────────────────────────┤
 │         PLUGINS (4 modules — Phase 8)                │
 │   plugin-manager · plugin-sandbox                    │
@@ -81,15 +95,17 @@ Service interface; they are initialized in the lazy-ready phase alongside Superv
 ### Module Distribution by Init Group
 
 ```
-  eager (8)          lazy-ready (9)       lazy-window (5)     lazy-idle (5)
+  eager (10)         lazy-ready (11)      lazy-window (5)     lazy-idle (5)
   ──────────         ─────────────        ─────────────       ────────────
   kernel/config      supervision/*        runtime/terminal     observability/*
   kernel/logging     plugins/*            runtime/git
-  kernel/ipc                              runtime/search
-  kernel/state                             runtime/language
+  kernel/ipc         window-handle        runtime/search
+  kernel/state       window-session       runtime/language
   kernel/di
   kernel/lifecycle
   runtime/editor
+  window-manager
+  ipc-router
 ```
 
 ---
@@ -233,24 +249,24 @@ format.
                     │  main.ts │  (15 lines)
                     └────┬─────┘
                          │
-          ┌──────────────┼──────────────────┐
-          ▼              ▼                  ▼
-   ┌────────────┐ ┌─────────────┐  ┌──────────────┐
-   │  Runtime   │ │ Supervision │  │ Observability │
-   └─────┬──────┘ └──────┬──────┘  └──────┬───────┘
-         │               │                 │
-         ▼               ▼                 ▼
-   ┌─────────────────────────────────────────────┐
-   │                KERNEL (6 mods)               │
-   └─────────────────────────┬───────────────────┘
-                             │
-                    ┌────────┴────────┐
-                    │  PLUGINS (4)    │
-                    │  plugin-manager │
-                    │  plugin-sandbox │
-                    │  plugin-api     │
-                    │  plugin-registry│
-                    └─────────────────┘
+          ┌──────────────┼──────────────────┬──────────────┐
+          ▼              ▼                  ▼              ▼
+   ┌────────────┐ ┌─────────────┐  ┌──────────────┐ ┌────────────┐
+   │  Runtime   │ │ Supervision │  │ Observability │ │   Window   │
+   └─────┬──────┘ └──────┬──────┘  └──────┬───────┘ └──────┬─────┘
+         │               │                 │                │
+         ▼               ▼                 ▼                ▼
+   ┌─────────────────────────────────────────────────────────────┐
+   │                    KERNEL (6 mods)                           │
+   └─────────────────────────┬───────────────────┬───────────────┘
+                             │                   │
+                    ┌────────┴────────┐  ┌───────┴────────┐
+                    │  PLUGINS (4)    │  │  WINDOW (4)    │
+                    │  plugin-manager │  │  window-manager│
+                    │  plugin-sandbox │  │  window-handle │
+                    │  plugin-api     │  │  ipc-router    │
+                    │  plugin-registry│  │  window-session│
+                    └─────────────────┘  └────────────────┘
 ```
 
 ### Internal Plugin Group Dependencies
@@ -263,6 +279,16 @@ format.
   plugin-sandbox ─────► plugin-api        (injects API into sandbox)
 ```
 
+### Internal Window Group Dependencies
+
+```
+  window-manager ─────► window-handle     (creates handles per window)
+  window-manager ─────► ipc-router        (registers per-window routes)
+  window-manager ─────► window-session    (persists window state)
+  ipc-router     ─────► window-handle     (routes messages to handles)
+  window-session ─────► window-handle     (restores handle from state)
+```
+
 ### Cross-Layer Import Count
 
 | From           | To              | Count | Notes                                       |
@@ -272,8 +298,11 @@ format.
 | Observability  | Kernel          | 5     | config, logging, ipc, state, di             |
 | Plugins        | Kernel          | 2     | config, di (other services accessed via DI) |
 | Plugins (internal) | Plugins (internal) | 5 | Same-group imports, not cross-layer         |
+| Window         | Kernel          | 3     | config, logging, di                         |
+| Window (internal) | Window (internal) | 4 | Same-group imports, not cross-layer         |
 
-**Total cross-layer imports: 17** (5 × 3 upper layers + 2 plugin-to-kernel)
+**Total cross-layer imports: 22** (5 × 3 upper layers + 2 plugin-to-kernel + 3 window-to-kernel)
++ 9 same-group internal imports (5 plugin + 4 window)
 
 ---
 
@@ -541,6 +570,259 @@ export function activate(api: PluginAPI) {
 
 ---
 
+## Multi-Window Architecture
+
+Phase 9 introduces the multi-window system — a workspace multiplicity framework
+that enables multiple independent windows to operate concurrently with shared identity,
+coordinated lifecycle, and partitioned state. This section covers the full architecture
+of the multi-window subsystem.
+
+### A. Window Lifecycle State Machine
+
+Every window transitions through a well-defined state machine. The state machine
+ensures deterministic behavior during window creation, focus changes, minimization,
+and closure, with clear error handling and recovery paths.
+
+```
+                      ┌──────────┐
+                      │ creating │ ← WindowManager.createWindow()
+                      └────┬─────┘
+                           │ BrowserWindow created, loading URL
+                           ▼
+                      ┌──────────┐
+               ┌─────│  loading  │─────┐
+               │     └────┬─────┘     │
+        error()│          │           │ close()
+               │  renderer│           │
+               │  did-finish│         │
+               │  -load    │         │
+               │          ▼          │
+               │     ┌──────────┐    │
+               │     │   ready   │────┘
+               │     └────┬─────┘
+               │          │
+               │     ┌────┴─────┐
+               │     ▼          ▼
+               │  ┌────────┐ ┌────────┐
+               │  │ focused │ │ blurred│
+               │  └────┬───┘ └───┬────┘
+               │      │          │
+               │      ▼          ▼
+               │  ┌────────────┐
+               │  │ minimizing │
+               │  └─────┬──────┘
+               │        ▼
+               │  ┌────────────┐
+               │  │ minimized  │──── restore() ──→ ready
+               │  └────────────┘
+               │
+               │     ┌──────────┐
+               └────►│  error   │
+                     └──────────┘
+
+        From any state:
+               ┌──────────┐
+               │  closing  │ ← user close or WindowManager.closeWindow()
+               └────┬──────┘
+                    ▼
+               ┌──────────┐
+               │  closed   │ (terminal state)
+               └──────────┘
+```
+
+#### State Transition Details
+
+| Transition            | Trigger                           | Actions Performed                                                    | Error Handling                               |
+|-----------------------|-----------------------------------|----------------------------------------------------------------------|----------------------------------------------|
+| → creating            | `WindowManager.createWindow()`    | Allocate WindowHandle; create BrowserWindow; begin loading URL       | Creation failure → error state + log         |
+| creating → loading    | BrowserWindow `ready-to-show`     | Set window title, role, and bounds from config                       | Load timeout (30s) → error state             |
+| loading → ready       | Renderer `did-finish-load`        | Register IPC handlers; emit `window:ready`; start session tracking   | Renderer crash → error → attempt recovery    |
+| ready → focused       | BrowserWindow `focus` event       | Set active window; update tray state; emit `window:focused`          | N/A                                          |
+| ready → blurred       | BrowserWindow `blur` event        | Unset active window; emit `window:blurred`                           | N/A                                          |
+| focused/blurred → minimizing | OS minimize event          | Suspend non-critical IPC; snapshot scroll positions                  | N/A                                          |
+| minimizing → minimized | OS minimize complete             | Stop rendering updates; reduce telemetry frequency                   | N/A                                          |
+| minimized → ready     | `WindowHandle.restore()`          | Resume IPC; re-register focus handlers; emit `window:restored`       | N/A                                          |
+| any → closing         | User close or `WindowManager.closeWindow()` | Drain IPC; persist session; unregister handlers          | Force close on 5s timeout                    |
+| closing → closed      | BrowserWindow `closed` event      | Destroy WindowHandle; release resources; emit `window:closed`        | N/A (terminal state)                         |
+| any → error           | Unrecoverable error               | Log error; attempt session save; emit `window:error`                 | Best-effort recovery or close                |
+
+#### State Invariants
+
+1. A window in `creating` state has a WindowHandle but no BrowserWindow yet.
+2. A window in `loading` state has a BrowserWindow that is loading its initial URL.
+3. A window in `ready` state has a fully loaded renderer; IPC handlers are registered.
+4. At most one window is in `focused` state at any time. When a window gains focus,
+   the previously focused window transitions to `blurred`.
+5. A window in `minimized` state suspends non-critical IPC to conserve resources.
+6. The `closing` state is irreversible — once entered, the window will reach `closed`.
+7. Only the `main` role window can prevent application shutdown; closing the main
+   window triggers application quit.
+
+### B. Window Roles and Constraints
+
+Each window is assigned a role at creation time. The role determines the window's
+lifecycle constraints, maximum instance count, and behavioral expectations.
+
+| Role       | Max Count | Lifecycle Constraint                                    | Description                                                                 |
+|------------|-----------|---------------------------------------------------------|-----------------------------------------------------------------------------|
+| `main`     | 1         | Closing triggers application quit                       | The primary workspace window. Always created first. Cannot be closed without quitting the application. |
+| `secondary`| 8         | Closed independently                                    | Additional workspace windows. Each has its own renderer process, file tabs, and layout. Closed in reverse creation order during shutdown. |
+| `dialog`   | Unlimited | Modal or modeless; auto-close on parent close          | Dialog windows for user interaction (settings, about, notifications). Modal dialogs block their parent. |
+| `panel`    | 4         | Tied to parent window; closed when parent closes       | Detached panels (terminal, output, problems). Share state with their parent window. |
+| `devtools` | 1 per window | Developer tools; toggle only                        | Chromium DevTools for debugging renderer processes. Not tracked in session state. |
+
+#### Role Constraints
+
+- **Total window limit**: 10 windows across all roles (configurable via `maxWindows` in BootConfig).
+  This limit exists because each renderer process consumes ~50-100MB of memory. Exceeding 10 windows
+  on typical hardware would degrade performance and risk out-of-memory conditions.
+- **Main window is always first**: The WindowManager creates the main window during startup
+  before any other window can be created.
+- **Panel windows inherit parent lifecycle**: When a parent window is closed, all its child
+  panels are closed first in reverse creation order.
+- **DevTools windows do not count against the total**: They are ephemeral and do not persist
+  across sessions.
+
+### C. IPC Routing Architecture for Multi-Window
+
+The IpcRouter extends the Kernel's IPC layer to support per-window message routing,
+broadcast, and global first-responder patterns. In a single-window application, all
+IPC messages go to and from the sole renderer. In a multi-window application, messages
+must be routed to the correct renderer, and some messages must be broadcast to all windows.
+
+#### Routing Model
+
+```
+  Renderer A ────┐                    ┌──── IpcRouter ────┐
+                 │                    │                    │
+                 ├── ipc:window:A ───►│ per-window handler │──► Kernel Service
+                 │                    │                    │
+  Renderer B ────┤                    │                    │
+                 ├── ipc:window:B ───►│ per-window handler │──► Kernel Service
+                 │                    │                    │
+  Renderer C ────┘                    │                    │
+                                      │  broadcast         │
+  Any renderer ──── ipc:broadcast ───►│──► All renderers   │
+                                      │                    │
+                                      │  global            │
+  Any renderer ──── ipc:global ──────►│──► First responder │
+                                      └────────────────────┘
+```
+
+#### Message Enrichment
+
+Every IPC message is enriched with window context before being routed to a handler:
+
+```typescript
+interface EnrichedIpcMessage {
+  channel: string;            // Original IPC channel name
+  windowId: WindowId;         // Sender's window identifier
+  windowRole: WindowRole;     // Sender's window role
+  traceId: string;            // Distributed tracing correlation ID
+  timestamp: TimestampMs;     // Message send time
+  payload: unknown;           // Original message payload
+}
+```
+
+#### Routing Rules
+
+| Pattern              | Direction        | Description                                                                 |
+|----------------------|------------------|-----------------------------------------------------------------------------|
+| Per-window handler   | Renderer → Main  | Message is handled by a handler registered for the sending window only.     |
+| Broadcast            | Main → All       | Message is sent to all active renderer processes. Used for theme changes,   |
+|                      |                  | settings updates, and global state changes.                                  |
+| Global first-responder | Renderer → Main | Message is handled by the first window that registers a handler. Used for   |
+|                      |                  | commands that should only be handled once (e.g., "open file").              |
+| Window-to-window     | Renderer A → Renderer B | Indirect: Renderer A sends to main, IpcRouter routes to Renderer B.  |
+|                      |                  | Used for cross-window coordination (drag-and-drop, split editor).           |
+
+### D. Window-Scoped vs Global State Partitioning
+
+One of the most critical architectural decisions in a multi-window system is determining
+which state belongs to a single window and which state is shared across all windows.
+VibeCode partitions state into two categories:
+
+#### Window-Scoped State (per-window, independent)
+
+| State Category     | Storage                     | Examples                                          |
+|--------------------|-----------------------------|---------------------------------------------------|
+| Open files         | WindowSession               | Tab list, active file, unsaved changes            |
+| Cursor positions   | WindowSession               | Line, column, scroll position per file            |
+| Layout             | WindowSession               | Split editor layout, panel sizes, sidebar state   |
+| Terminal instances | WindowSession               | Active terminals, shell history, working dirs     |
+| Search state       | WindowSession               | Active search query, results, replace state       |
+| View state         | WindowSession               | Collapsed panels, zoom level, visible sidebars    |
+
+#### Global State (shared across all windows)
+
+| State Category     | Storage                     | Examples                                          |
+|--------------------|-----------------------------|---------------------------------------------------|
+| Settings           | Kernel StateStore           | All user preferences, editor config, AI config    |
+| Theme              | Kernel StateStore           | Active theme, icon theme, font customization      |
+| Keybindings        | Kernel StateStore           | Custom keybindings, command palette entries        |
+| Plugin registry    | PluginRegistry              | Installed plugins, activation state, capabilities  |
+| Workspace list     | Kernel StateStore           | Recent workspaces, workspace trust status          |
+| Extension state    | PluginManager               | Plugin-contributed settings, global plugin state   |
+
+#### State Propagation
+
+When global state changes, the IpcRouter broadcasts the change to all active windows:
+
+```
+  User changes theme in Window A
+       │
+       ▼
+  Kernel StateStore.update('theme', newTheme)
+       │
+       ▼
+  IpcRouter.broadcast('state:theme:changed', newTheme)
+       │
+       ├──► Window A receives broadcast (applies change)
+       ├──► Window B receives broadcast (applies change)
+       └──► Window C receives broadcast (applies change)
+```
+
+When window-scoped state changes, it is persisted locally and does not affect other windows:
+
+```
+  User opens file in Window A
+       │
+       ▼
+  WindowSession.update(windowA.id, 'openFiles', [...files])
+       │
+       ▼
+  Session persisted to disk (atomic write)
+       │
+       (No broadcast — other windows unaffected)
+```
+
+### E. Window Communication Patterns
+
+Windows communicate through three patterns mediated by the IpcRouter:
+
+#### 1. Command Invocation (Renderer → Main → Renderer)
+
+A renderer sends a command to the main process, which routes it to the appropriate
+handler. If the command is window-specific (e.g., "close tab"), it is handled by the
+sending window's handler. If the command is global (e.g., "open file"), it is handled
+by the first responder.
+
+#### 2. State Synchronization (Main → All Renderers)
+
+The main process broadcasts state changes to all renderers. Each renderer applies the
+change independently. This pattern is used for settings, theme, and keybinding changes.
+Broadcasts are debounced (default: 16ms) to prevent rapid-fire updates from flooding
+renderers.
+
+#### 3. Window Coordination (Renderer → Main → Specific Renderer)
+
+One renderer requests an action that targets a specific other renderer (e.g., dragging
+a tab from Window A to Window B). The main process routes the message to the target
+renderer. This pattern requires the sender to know the target window's ID, which is
+available through the WindowManager's public API.
+
+---
+
 ## Startup Sequence
 
 VibeCode's startup is divided into four phases, each with specific initialization
@@ -562,17 +844,33 @@ anything else starts.
 
 **Duration target:** < 50ms on reference hardware (M1 MacBook Pro, SSD).
 
-### Phase 2 — Runtime Core (eager, blocking)
+### Phase 2 — Runtime Core + WindowManager (eager, blocking)
 
-Initialization of eager Runtime modules required for the initial window.
+Initialization of eager Runtime modules and WindowManager required for the initial
+window. The WindowManager is created eagerly because it must be available before any
+window is spawned. The IpcRouter is also initialized here to ensure it is ready to
+handle the first IPC message from the renderer.
 
 ```
 7. editor.ts       → Create editor instance, load workspace
 8. ai.ts           → Initialize AI service, warm up completion model
 9. file-system.ts  → Mount workspace, start file watchers
+10. window-manager.ts → Create WindowManager, register as eager singleton
+11. ipc-router.ts    → Create IpcRouter, register per-window route handlers
 ```
 
-**Duration target:** < 200ms on reference hardware.
+**Duration target:** < 250ms on reference hardware (including WindowManager init).
+
+### Phase 2b — Main Window Spawn (eager, blocking)
+
+The WindowManager creates the main window using BootConfig parameters. This happens
+after the Runtime core and WindowManager are fully initialized.
+
+```
+12. WindowManager.createWindow({ role: 'main', ...bootConfig.mainWindow }) → Creating → Loading → Ready
+```
+
+**Duration target:** < 100ms for window creation; renderer loads asynchronously.
 
 ### Phase 3 — Lazy-Ready (after app.ready, non-blocking)
 
@@ -590,6 +888,9 @@ are non-blocking — the user can begin interacting with the editor immediately.
 16. plugin-sandbox.ts       → Initialize sandbox pool
 17. plugin-api.ts           → Create API proxy factories
 18. plugin-manager.ts       → Load and activate onStartup plugins
+
+19. window-handle.ts        → Initialize WindowHandle factory
+20. window-session.ts       → Restore window sessions from disk
 ```
 
 **Plugin activation details:**
@@ -663,6 +964,8 @@ part of CI.
 | Observability | Kernel           | ✅      | Core dependency                        |
 | Plugins       | Kernel           | ✅      | Access config and DI container only    |
 | Plugins       | Plugins (same)   | ✅      | Internal group imports allowed         |
+| Window        | Kernel           | ✅      | Access config, logging, DI             |
+| Window        | Window (same)    | ✅      | Internal group imports allowed         |
 | Kernel        | (any upper)      | ❌      | Kernel never imports upper layers      |
 | Runtime       | Supervision      | ❌      | No cross-imports                       |
 | Runtime       | Observability    | ❌      | No cross-imports                       |
@@ -673,6 +976,10 @@ part of CI.
 | Observability | Runtime          | ❌      | No cross-imports                       |
 | Observability | Supervision      | ❌      | No cross-imports                       |
 | Observability | Plugins          | ❌      | No cross-imports                       |
+| Window        | Runtime          | ❌      | Window accesses Runtime via DI only     |
+| Window        | Supervision      | ❌      | Window accesses Supervision via DI only |
+| Window        | Observability    | ❌      | Window accesses Observability via DI only|
+| Window        | Plugins          | ❌      | Window accesses Plugins via DI only     |
 | Plugins       | Runtime          | ❌      | Plugins access Runtime via DI only     |
 | Plugins       | Supervision      | ❌      | Plugins access Supervision via DI only |
 | Plugins       | Observability    | ❌      | Plugins access Observability via DI only|
@@ -683,8 +990,11 @@ part of CI.
   each importing config, logging, ipc, state, di).
 - **2 plugin-to-kernel imports** (Plugins→Kernel: config, di). Plugin modules access
   other Kernel services (logging, ipc, state) through the DI container, not direct imports.
+- **3 window-to-kernel imports** (Window→Kernel: config, logging, di). Window modules
+  access other Kernel services (ipc, state) through the DI container.
 - **5 internal plugin imports** (same-group, not counted as cross-layer).
-- **Total cross-layer imports: 17**
+- **4 internal window imports** (same-group, not counted as cross-layer).
+- **Total cross-layer imports: 22** (5 × 3 upper layers + 2 plugin-to-kernel + 3 window-to-kernel)
 
 ### Enforcement
 
@@ -692,13 +1002,15 @@ part of CI.
 // .eslintrc.js — custom rule configuration
 {
   "no-cross-layer-import": ["error", {
-    "layers": ["kernel", "runtime", "supervision", "observability", "plugins"],
+    "layers": ["kernel", "runtime", "supervision", "observability", "plugins", "window"],
     "allowed": [
       ["runtime", "kernel"],
       ["supervision", "kernel"],
       ["observability", "kernel"],
       ["plugins", "kernel"],
-      ["plugins", "plugins"]  // same-group
+      ["plugins", "plugins"],
+      ["window", "kernel"],
+      ["window", "window"]
     ]
   }]
 }
@@ -797,6 +1109,14 @@ interface BootConfig {
   maxPluginMemoryMb: number;       // Per-plugin memory limit (default: 128)
   maxPluginCpuPercent: number;     // Per-plugin CPU limit (default: 25)
   pluginIpcRateLimit: number;      // Max IPC messages per second per plugin (default: 100)
+
+  // ─── Phase 9: Multi-Window System ────────────────
+  maxWindows: number;              // Maximum concurrent windows (default: 10)
+  mainWindowBounds: { x?: number; y?: number; width: number; height: number }; // Main window initial bounds
+  restoreWindowSessions: boolean;  // Whether to restore windows from last session (default: true)
+  windowSessionPath: string;       // Path to window session storage (default: {userData}/window-sessions)
+  ipcBroadcastDebounceMs: number;  // Debounce for broadcast messages (default: 16)
+  gracefulShutdownTimeoutMs: number; // Timeout for graceful window shutdown (default: 5000)
 }
 ```
 
@@ -805,10 +1125,11 @@ interface BootConfig {
 The container resolves dependencies in topological order:
 
 1. **Eager singletons** (Phase 1): config → logging → ipc → state → di → lifecycle
-2. **Eager runtime** (Phase 2): editor → ai → file-system
-3. **Lazy-ready** (Phase 3): supervision/* → plugins/*
-4. **Lazy-idle** (Phase 4): observability/*
-5. **Lazy-window** (Phase 4b): terminal → search → git → language
+2. **Eager runtime + window** (Phase 2): editor → ai → file-system → window-manager → ipc-router
+3. **Main window spawn** (Phase 2b): WindowManager.createWindow({ role: 'main' })
+4. **Lazy-ready** (Phase 3): supervision/* → plugins/* → window-handle → window-session
+5. **Lazy-idle** (Phase 4): observability/*
+6. **Lazy-window** (Phase 4b): terminal → search → git → language
 
 ---
 
@@ -966,7 +1287,40 @@ the time it takes to swap two buffer references (~1μs).
 10. **Plugin manifest schema versioning**: The current plugin manifest schema
     (`vibecode-plugin.json`) does not have a version field. As the plugin API evolves,
     this will make backward compatibility difficult. A `schemaVersion` field will be
-    added in Phase 9.
+    added in a future phase.
+
+### Phase 9 — Multi-Window Issues
+
+11. **Renderer process memory overhead**: Each additional window creates a new renderer
+    process consuming ~50-100MB of memory. On systems with limited RAM (8GB or less),
+    opening the maximum of 10 windows could consume ~1GB just for renderers. Mitigation:
+    the WindowManager tracks total renderer memory and warns the user when approaching
+    system limits. Lazy disposal of idle windows is planned for a future phase.
+
+12. **Cross-window drag-and-drop**: The current IPC routing architecture supports
+    window-to-window coordination through the IpcRouter, but drag-and-drop of editor
+    tabs between windows requires OS-level event coordination that is not yet
+    implemented. The current workaround is to use "Move Tab to New Window" from the
+    tab context menu.
+
+13. **Window session restoration ordering**: When restoring multiple windows from a
+    previous session, the restoration order is currently based on the order in which
+    windows were created in the previous session. If a secondary window's workspace
+    is no longer available, restoration will fail silently and the window will open
+    with an empty workspace. A future improvement will validate workspace availability
+    before attempting restoration.
+
+14. **Broadcast message storms**: If multiple global state changes occur in rapid
+    succession (e.g., a plugin installation triggers settings, theme, and keybinding
+    changes), the IpcRouter may send multiple broadcast messages within a single frame.
+    The current debounce (16ms) may not be sufficient for very rapid changes. A
+    batched broadcast mechanism is planned for a future phase.
+
+15. **Panel window parent tracking**: Panel windows track their parent window ID, but
+    if the parent window crashes and is recreated, the panel's reference becomes stale.
+    The WindowManager attempts to re-attach panels to the new parent, but this may
+    fail if the parent window ID changes. A future improvement will use stable parent
+    identifiers that survive crashes.
 
 ---
 
@@ -982,12 +1336,13 @@ the time it takes to swap two buffer references (~1μs).
 | 6     | Security Hardening            | 2025-03-01 | Added IPC message validation, audit log hash chaining, state tree access control               |
 | 7     | Performance Optimizations     | 2025-04-15 | Lazy initialization groups, telemetry sampling, IPC batching, memory optimization, init markers |
 | 8     | Plugin Architecture           | 2025-05-26 | Added 4 Plugin modules: plugin-manager, plugin-sandbox, plugin-api, plugin-registry. Lifecycle state machine, capability-gated API, vm sandbox isolation, typed IPC |
+| 9     | Multi-Window Architecture     | 2025-05-27 | Added 4 Window modules: window-manager, window-handle, ipc-router, window-session. Window lifecycle state machine, IPC routing for multi-window, window-scoped vs global state, window role system, graceful shutdown ordering |
 
 ---
 
 ## Appendix A — Module Inventory
 
-Complete list of all 27 modules with their layer, init priority, and primary
+Complete list of all 31 modules with their layer, init priority, and primary
 responsibility.
 
 | #  | Layer         | Module                   | Init Priority | Responsibility                                    |
@@ -1019,6 +1374,10 @@ responsibility.
 | 25 | Plugins       | plugin-sandbox.ts        | lazy-ready    | VM sandbox isolation                              |
 | 26 | Plugins       | plugin-api.ts            | lazy-ready    | Typed API proxy surface                           |
 | 27 | Plugins       | plugin-registry.ts       | lazy-ready    | Manifest and capability registry                  |
+| 28 | Window        | window-manager.ts        | eager         | Window lifecycle coordination                     |
+| 29 | Window        | window-handle.ts         | lazy-ready    | Per-window state and IPC handle                   |
+| 30 | Window        | ipc-router.ts            | eager         | Multi-window IPC routing                          |
+| 31 | Window        | window-session.ts        | lazy-ready    | Window state persistence and recovery             |
 
 ---
 

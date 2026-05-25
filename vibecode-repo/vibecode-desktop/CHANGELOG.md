@@ -1,5 +1,31 @@
 # VibeCode Desktop IDE — CHANGELOG
 
+## Phase 9 — Multi-Window Architecture
+
+**Date:** 2025-05-27
+**Agent:** Delta (The Integrator)
+
+### Summary
+
+Phase 9 introduces the multi-window architecture for VibeCode Desktop IDE, delivering workspace multiplicity with coordinated lifecycle, partitioned state, and typed IPC routing across multiple independent windows. Each window operates as an isolated workspace with its own renderer process, while sharing global concerns such as settings, theme, keybindings, and plugin registry through the IpcRouter broadcast mechanism. The architecture ensures that a crash in one window does not affect others, and that shutdown is ordered and deterministic.
+
+### Key Changes
+
+- **Multi-window lifecycle management** — Full lifecycle state machine: creating → loading → ready → focused → blurred → minimizing → minimized → closing → closed → error. WindowManager orchestrates all transitions with proper cleanup on each. Support for window session persistence and crash recovery per window.
+- **Window role system** — Five defined roles (main, secondary, dialog, panel, devtools) with specific constraints on max count, lifecycle behavior, and shutdown ordering. Main window is always created first and its closure triggers application quit. Maximum of 10 concurrent windows enforced by WindowManager.
+- **IPC routing for multi-window** — IpcRouter extends Kernel IPC with three routing patterns: per-window handlers (message scoped to sending window), broadcast (message sent to all active renderers, debounced at 16ms), and global first-responder (message handled by first registered handler). Every IPC message is enriched with window context (windowId, windowRole, traceId, timestamp).
+- **Window-scoped vs global state partitioning** — Explicit type-level partitioning: window-scoped state (open files, cursor positions, layout, terminal instances) stored in WindowSession and never crosses window boundaries; global state (settings, theme, keybindings, plugin registry) stored in Kernel StateStore and propagated via IpcRouter broadcast.
+- **Window session persistence and crash recovery** — WindowSession serializes per-window state to disk using atomic writes (write-to-temp → rename). On startup, windows are restored from persisted sessions when `restoreWindowSessions` is enabled. Renderer crashes trigger automatic recovery from last persisted state.
+- **Graceful shutdown ordering** — Deterministic shutdown sequence: panels close first (reverse creation order per parent), then secondary windows (reverse creation order), then dialogs, then main window. Each window has a configurable timeout (default: 5 seconds) for graceful shutdown before force-close.
+- **Maximum window count enforcement** — WindowManager enforces a configurable limit (default: 10) on concurrent windows across all roles. Each renderer process consumes ~50-100MB of memory, and exceeding the limit would degrade performance and risk out-of-memory conditions.
+- **4 new modules** — window-manager.ts (eager), window-handle.ts (lazy-ready), ipc-router.ts (eager), window-session.ts (lazy-ready). Total module count increases from 27 to 31.
+- **6 new BootConfig fields** — maxWindows, mainWindowBounds, restoreWindowSessions, windowSessionPath, ipcBroadcastDebounceMs, gracefulShutdownTimeoutMs.
+- **3 new environment variables** — VIBECODE_MAX_WINDOWS, VIBECODE_NO_SESSION_RESTORE, VIBECODE_WINDOW_SESSION_PATH.
+- **60+ new multi-window tests** — Unit tests for window lifecycle state machine, IPC routing (per-window, broadcast, global first-responder), state partitioning, session persistence and restoration, window role constraints, maximum window count enforcement, and graceful shutdown ordering.
+- **Updated documentation** — Architecture Overview v11.0, Repository Map v11.0, System Philosophy v11.0 with new Principle #11: Windows as Isolated Workspaces.
+
+---
+
 ## Phase 8 — Plugin Architecture
 
 **Date:** 2025-05-26
