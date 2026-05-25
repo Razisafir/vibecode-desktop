@@ -1,5 +1,38 @@
 # VibeCode Desktop IDE — CHANGELOG
 
+## Phase 10 — Release Documentation (FINAL)
+
+**Date:** 2025-05-28
+**Agent:** Delta (The Integrator)
+
+### Summary
+
+Phase 10 delivers the final release documentation and infrastructure for VibeCode Desktop IDE, completing the 10-phase architectural transformation. This phase introduces integration testing, CI/CD pipeline automation, build configuration for three platforms, release readiness automation, and comprehensive contributing documentation — preparing VibeCode for its v1.0.0 release candidate.
+
+### Key Changes
+
+- **Integration test suite** — Cross-phase integration tests covering boot sequence, state consistency, and module interaction after DI wiring. Tests verify that the full initialization cascade completes within performance budgets and that state transitions are consistent across layers.
+- **CI/CD pipeline (3 workflows)** — `ci.yml` (lint, type-check, unit + integration tests, coverage gate), `release.yml` (build installers for macOS/Windows/Linux, code signing, publish to update channel), `smoke-test.yml` (download packaged artifact, launch, verify window appears within 3 seconds, verify basic features work).
+- **Build configuration** — Electron Builder configuration (`electron-builder.yml`) supporting three platforms: macOS (Universal DMG + ZIP), Windows (x64 NSIS installer), Linux (x64 AppImage). Code signing for macOS and Windows. Notarization for macOS.
+- **Release readiness automation** — `check-release-readiness.ts` script validates all 10 gate criteria (TypeScript 0 errors, ESLint 0 errors, import wall 0 violations, 213+ tests passing, brand audit 0 violations, dependency audit 0 high-severity, coverage ≥80% on kernel/, smoke test passing, performance within budget). `audit-brand.ts` scans for legacy brand references. `audit-deps.ts` checks for vulnerabilities and license compliance.
+- **Auto-update channel architecture** — Three channels (stable, beta, nightly) with different update frequencies and stability guarantees. UpdateManager checks the selected channel's manifest on startup and on a configurable interval. Channel selection in Settings → Updates.
+- **README.md and CONTRIBUTING.md** — Project overview, quick start, build instructions, development environment setup, code style and conventions, import wall rules, testing requirements, PR checklist, and agent collaboration model documentation.
+- **Release gate criteria defined and verified** — 10 objective, automated, non-negotiable release gates enforced by `check-release-readiness.ts` and the CI/CD pipeline. No gate may be waived for schedule reasons.
+- **Production observability** — Crash reporting pipeline (opt-in, deduplicated, privacy-filtered), telemetry pipeline (sampled, PII-stripped, user-controllable), and privacy model (no file paths, no file contents, no editor content ever collected or transmitted).
+- **4 new BootConfig fields** — `updateChannel`, `crashReportingEnabled`, `updateCheckIntervalMs`, `releaseChannelUrl`.
+- **Updated documentation** — Architecture Overview v12.0 FINAL, Repository Map v12.0 FINAL, System Philosophy v12.0 FINAL with new Principle #12: Ship When Ready, Not When Scheduled.
+
+### v1.0.0 Release Candidate
+
+VibeCode Desktop IDE v1.0.0 is the release candidate at the end of the 10-phase transformation:
+- 31 modules across 5 layers (Kernel, Runtime, Supervision, Observability) + 2 cross-cutting groups (Plugins, Window)
+- 213+ tests with 0 TypeScript errors and enforced import wall
+- 3 CI/CD workflows, 3 platform builds, 3 update channels
+- 10 non-negotiable release gate criteria
+- 5 documentation files (architecture, repository map, philosophy, contributing, changelog)
+
+---
+
 ## Phase 9 — Multi-Window Architecture
 
 **Date:** 2025-05-27

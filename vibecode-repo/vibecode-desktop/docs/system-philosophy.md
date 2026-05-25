@@ -1,7 +1,7 @@
-# System Philosophy — v11.0
+# System Philosophy — v12.0 FINAL
 
-**Phase 9 — Multi-Window Architecture**
-**Last updated:** 2025-05-27
+**Phase 10 — Release Documentation (FINAL)**
+**Last updated:** 2025-05-28
 
 ---
 
@@ -24,12 +24,14 @@
 8. [Single Source of Truth — kernel/types.ts](#8-single-source-of-truth--kerneltypsts)
 9. [Measurement and Observability](#9-measurement-and-observability)
 10. [Phase History](#10-phase-history)
+11. [Principle #12: Ship When Ready, Not When Scheduled](#12-principle-12-ship-when-ready-not-when-scheduled)
+12. [From Monolith to Platform — The 10-Phase Transformation](#12-from-monolith-to-platform--the-10-phase-transformation)
 
 ---
 
 ## 1. Core Principles
 
-These eleven principles are non-negotiable. They are not aspirations — they are constraints.
+These twelve principles are non-negotiable. They are not aspirations — they are constraints.
 Every architectural decision, every code review, every design document must be evaluated against them.
 If a proposal violates a principle, the proposal changes, not the principle.
 
@@ -189,6 +191,22 @@ The deeper implication is that isolation and coherence are not opposing forces �
 
 ---
 
+### Principle #12: Ship When Ready, Not When Scheduled
+
+A release is ready when it meets every quality gate, not when the calendar says it is due. Release readiness is a gate, not a date. Shipping a release that fails a quality gate is a betrayal of the user's trust — it says that schedule matters more than quality, that deadlines matter more than correctness, and that the calendar matters more than the code.
+
+This means:
+- Every release must pass all 10 gate criteria: type safety, lint, import wall, unit tests, integration tests, brand audit, dependency audit, coverage, smoke test, and performance benchmark.
+- No gate may be waived for schedule reasons. If a gate fails, the release is blocked until the issue is resolved. Period.
+- The `check-release-readiness` script is the single authority on release readiness. No human override, no "I know it's fine," no "we'll fix it in a patch."
+- Auto-update channels (stable, beta, nightly) give users control over their risk tolerance. Users who want reliability choose stable. Users who want features choose beta. Users who want bleeding edge choose nightly. The architecture respects each choice.
+
+The philosophical commitment is that quality is not negotiable. A desktop application runs on the user's machine, in the user's workspace, with the user's files. A regression in VibeCode can destroy the user's work, waste the user's time, or break the user's trust. The only way to prevent regressions is to enforce quality gates that are objective, automated, and non-negotiable. The calendar is a suggestion. The gate is a law.
+
+The deeper implication is that release automation is not a convenience — it is a principle enforcement mechanism. By making the release gate a script rather than a human decision, we remove the temptation to waive a gate "just this once." Scripts do not have deadlines. Scripts do not feel pressure. Scripts do not compromise. And that is exactly how it should be.
+
+---
+
 ## 2. Type Safety — Deep Dive
 
 Type safety in VibeCode is not a gradient — it is a binary. Either the type system enforces a constraint, or a runtime guard does. There is no third option. "We trust the developer" is not a constraint; it is an abdication of responsibility.
@@ -216,6 +234,11 @@ kernel/types.ts
 ├── WindowId                    // Branded window identifier
 ├── EnrichedIpcMessage          // IPC message with window context
 ├── WindowSessionState          // Per-window persisted state
+├── ReleaseChannel             // Auto-update channel type
+├── ReleaseGateResult          // Release gate check outcome
+├── BuildTarget                // Platform build configuration
+├── CrashReport                // Structured crash report envelope
+├── TelemetryEvent             // Privacy-filtered telemetry event
 └── ... (module-specific types)
 ```
 
@@ -943,6 +966,19 @@ The multi-window system introduces new observability dimensions that require ded
 
 - **Window crash rate**: The rate at which renderer processes crash, broken down by window role. A high crash rate for secondary windows may indicate a bug in the multi-window IPC layer, while a high crash rate for panels may indicate that detached panels have insufficient error handling. Each crash is logged with the window ID, role, and last known state, enabling post-mortem analysis.
 
+### 9.6 Phase 10 Extensions: Production Observability Metrics
+
+| Metric | Source | Threshold | Description |
+|--------|--------|-----------|-------------|
+| Crash rate | Crash aggregation endpoint | < 1% of sessions | Percentage of sessions that end in a crash |
+| Crash-to-recovery rate | UpdateManager | > 95% | Percentage of crashed sessions that successfully restore |
+| Update adoption rate | Update manifest analytics | > 80% within 7 days | Percentage of users on the latest stable version |
+| Telemetry opt-in rate | Settings analytics | Monitored (no threshold) | Percentage of users who have opted into telemetry |
+| Median cold start | Performance monitor | ≤ 2 seconds | 50th percentile of cold startup time in production |
+| P95 cold start | Performance monitor | ≤ 3 seconds | 95th percentile of cold startup time in production |
+| Window creation time | WindowManager | ≤ 100ms | Time from createWindow() to renderer did-finish-load |
+| IPC round-trip P95 | IpcRouter | ≤ 50ms | 95th percentile of IPC message round-trip time |
+
 ---
 
 ## 10. Phase History
@@ -958,6 +994,108 @@ The multi-window system introduces new observability dimensions that require ded
 | Phase 7 | Polish & Performance | 2025-04-15 | Performance budgets, telemetry pipeline, accessibility |
 | Phase 8 | Plugin Architecture | 2025-05-26 | Plugin system, sandbox, capability gating, contribution points, trust levels |
 | Phase 9 | Multi-Window Architecture | 2025-05-27 | Multi-window lifecycle, IPC routing, state partitioning, window roles, session persistence, graceful shutdown |
+| Phase 10 | Release Documentation | 2025-05-28 | Delta | CI/CD pipeline, build configuration, release gates, integration tests, CONTRIBUTING.md, Principle #12: Ship When Ready |
+
+---
+
+## 11. Principle #12 Deep Dive: Ship When Ready, Not When Scheduled
+
+The transition from "code that works on my machine" to "code that ships to every user" is one of the hardest problems in software engineering. It is not a technical problem — it is a discipline problem. The discipline to say "not yet" when the calendar says "now." The discipline to enforce quality when there is pressure to compromise. The discipline to automate the release process so that no human can shortcut it.
+
+### The Release Gate as Architecture
+
+VibeCode's release gate is not a checklist — it is architecture. The `check-release-readiness` script at `scripts/check-release-readiness.ts` encodes every quality requirement as a programmatic check. If any check fails, the script exits with a non-zero code, and the release workflow halts. This is not a suggestion — it is a hard requirement enforced by the CI/CD pipeline.
+
+The 10 release gates are:
+
+1. **TypeScript compilation** — `tsc --noEmit` must produce 0 errors. Any type error is a compile-time bug that could become a runtime bug.
+2. **ESLint** — `eslint src/` must produce 0 errors. Style inconsistencies and code smells are caught before they reach production.
+3. **Import wall** — The custom `no-cross-layer-import` rule must produce 0 violations. Architectural boundaries are not suggestions.
+4. **Unit tests** — All 213+ tests must pass. A failing test is a failing promise.
+5. **Integration tests** — Boot sequence and state consistency tests must pass. Integration failures indicate cross-module regressions.
+6. **Brand audit** — No legacy brand references ("VS Code fork", "VS Code-grade") may exist in the codebase. Brand is identity.
+7. **Dependency audit** — No high-severity vulnerabilities may exist in production dependencies. Security is not optional.
+8. **Coverage** — kernel/ must maintain ≥80% line coverage. The kernel is the foundation — it must be tested.
+9. **Smoke test** — The packaged application must launch within 3 seconds. If the app does not start, nothing else matters.
+10. **Performance** — Cold start must be ≤ 2 seconds. Performance is a feature.
+
+### Channel Architecture as Risk Management
+
+The three-channel update system (stable, beta, nightly) is an architectural expression of the principle that different users have different risk tolerances. A professional developer on a deadline needs stability above all else. A contributor testing their plugin needs the latest features. A nightly user is willing to accept breakage in exchange for immediacy.
+
+| Channel | Update Frequency | Stability Contract | Audience |
+|---------|-----------------|-------------------|----------|
+| stable | Weekly–monthly | Zero known regressions | All users |
+| beta | Weekly | Feature-complete, may have minor issues | Early adopters |
+| nightly | Daily | No guarantee | Contributors, testers |
+
+The channel architecture ensures that the stable channel never receives a build that has not been validated by the beta channel. This staged rollout is not just a deployment strategy — it is a quality strategy. Every stable release has already been tested by beta users. Every beta release has already been tested by nightly users. The pipeline ensures that quality compounds with each stage.
+
+---
+
+## 12. From Monolith to Platform — The 10-Phase Transformation
+
+This section is an honest retrospective on the 10-phase journey that transformed VibeCode from a monolithic desktop application into a modular, extensible, production-ready platform. It is written not as a victory lap, but as a record of what worked, what didn't, and what we would do differently.
+
+### What We Started With
+
+When the VibeCode project began, `main.ts` was 759 lines. It contained the application lifecycle, window management, menu construction, tray setup, CSP configuration, safe-mode detection, crash handling, and session recovery — all in a single file. Every feature was coupled to every other feature through direct imports and shared mutable state. There was no kernel, no layers, no dependency injection, and no type safety at the architectural level.
+
+The code worked. It launched, it edited files, it ran terminals, and it talked to AI models. But it was not an architecture — it was an accumulation. Features were added by importing directly from `main.ts`, creating a dependency graph that was dense, opaque, and fragile. A change to the tray icon could break crash recovery. A change to the window title could break the CSP headers. The codebase was correct by coincidence, not by construction.
+
+### What We Built
+
+Over 10 phases, we transformed that monolith into a 31-module, 5-layer platform:
+
+```
+  759-line main.ts                    31 modules, 5 layers
+  ─────────────────                   ─────────────────────
+  1 file                              31 files
+  0 type boundaries                   22 cross-layer imports (audited)
+  0 DI patterns                       3 DI patterns (singleton, lazy, factory)
+  0 plugin system                     Plugin sandbox + capability security
+  0 multi-window support              WindowManager + IpcRouter + state partitioning
+  0 CI/CD                             3 workflows + release gates
+  0 tests                             213+ tests
+  0 documentation                     5 documentation files (architecture, repository map,
+                                         philosophy, contributing, changelog)
+```
+
+### Key Architectural Decisions
+
+These decisions defined the transformation. Each one was a fork in the road where we chose the harder path in exchange for long-term architectural integrity.
+
+1. **The Kernel Is Sovereign (Phase 1)**: We chose to centralize all state transitions in the kernel rather than distributing them across modules. This eliminated an entire class of race conditions but required every upper layer to go through the kernel for state changes. In the short term, this was more work. In the long term, it made the system debuggable by construction.
+
+2. **BootConfig DI Pattern (Phase 1)**: Rather than using a framework DI container, we implemented a lightweight DI system through BootConfig. This gave us dependency injection without the overhead of a framework, and it made the initialization order explicit and auditable. The trade-off: no runtime dependency graph visualization, no auto-wiring. Every dependency must be registered manually.
+
+3. **The Import Wall (Phase 4)**: We implemented a custom ESLint rule (`no-cross-layer-import`) that enforces architectural boundaries at compile time. This was controversial — it makes some refactors harder because you cannot temporarily "reach across" a layer. But it prevents the gradual decay that kills layered architectures. The import wall is the immune system of the codebase.
+
+4. **Capability-Based Plugin Security (Phase 8)**: We chose capability-based security over identity-based security. This means the system does not care who wrote a plugin — it cares what the plugin can do. This was more complex to implement (every API call must be gated) but it eliminates the supply-chain attack vector that plagues identity-based systems.
+
+5. **Window-Scoped State Partitioning (Phase 9)**: We chose explicit state partitioning (window-scoped vs global) over a single shared state tree. This means every piece of state has a defined owner, and state changes never "leak" between windows. The trade-off: developers must think about state ownership when adding new state. The benefit: no window can corrupt another window's state.
+
+6. **Release Gates as Architecture (Phase 10)**: We chose to make release readiness a script rather than a human decision. This eliminates the "just this once" temptation and ensures that every release passes the same quality bar. The trade-off: releases cannot be rushed. The benefit: every release that reaches users has been validated by the same automated process.
+
+### What We Would Do Differently
+
+Honesty requires acknowledging what did not go perfectly.
+
+1. **We should have started with the import wall.** The import wall was introduced in Phase 4, but by then some cross-layer dependencies had already formed. Removing them was painful. If we had enforced the import wall from Phase 1, the architecture would have been cleaner from the start.
+
+2. **We should have written integration tests earlier.** Integration tests were added in Phase 10, but they would have caught several regressions that slipped through in earlier phases. The unit test suite was comprehensive, but it did not test the interactions between modules after DI wiring.
+
+3. **The BootConfig DI pattern should have been type-checked at compile time.** The current DI system uses string keys for service registration, which means a typo in a service name is a runtime error, not a compile error. A symbol-based or token-based registration system would have caught these errors earlier.
+
+4. **The plugin sandbox should have been designed for streaming IPC.** The current sandbox serializes all messages through structured clone, which does not support streaming responses. A plugin that wants to stream AI completions must break them into discrete messages. A streaming-capable IPC channel would have been more natural.
+
+5. **We should have documented the "why" alongside the "what."** The architecture docs are excellent at describing what the system does, but they could be better at explaining why decisions were made. The system-philosophy document partially addresses this, but individual module files often lack the rationale for specific design choices.
+
+### The VibeCode That Ships
+
+The application that ships as v1.0.0 is not perfect. It has known issues, it has compromises, and it has decisions that we would make differently with the benefit of hindsight. But it is honest. The architecture reflects its principles. The code respects its boundaries. The tests enforce its invariants. And the release gates ensure that every build that reaches users has passed through the same quality filter.
+
+This is the VibeCode we built. Not the VibeCode we imagined — the VibeCode we earned.
 
 ---
 
@@ -1102,4 +1240,4 @@ This document is not just for the VibeCode core team. It is also a covenant with
 
 *This document is maintained by the VibeCode architecture team. Changes to principles require a review by at least two senior engineers. Changes to ADRs require a review by the security team in addition to the architecture team.*
 
-*Version history: v1.0 (Phase 1) → v2.0 (Phase 2) → v3.0 (Phase 3) → v4.0 (Phase 4) → v5.0 (Phase 5) → v6.0 (Phase 6) → v7.0 (Phase 7) → v8.0 (Phase 7 update) → v9.0 (Phase 7 final) → v10.0 (Phase 8)*
+*Version history: v1.0 (Phase 1) → v2.0 (Phase 2) → v3.0 (Phase 3) → v4.0 (Phase 4) → v5.0 (Phase 5) → v6.0 (Phase 6) → v7.0 (Phase 7) → v8.0 (Phase 7 update) → v9.0 (Phase 7 final) → v10.0 (Phase 8) → v11.0 (Phase 9) → v12.0 (Phase 10)*

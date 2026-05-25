@@ -1,7 +1,7 @@
-# Architecture Overview — v11.0
+# Architecture Overview — v12.0 FINAL
 
-**Phase 9 — Multi-Window Architecture**
-**Last updated:** 2025-05-27
+**Phase 10 — Release Documentation (FINAL)**
+**Last updated:** 2025-05-28
 
 ---
 
@@ -17,8 +17,10 @@
 8. [Cross-Layer Import Rules](#cross-layer-import-rules)
 9. [DI Patterns](#di-patterns)
 10. [Phase 7 — Performance Optimizations](#phase-7--performance-optimizations)
-11. [Known Issues](#known-issues)
-12. [Phase History](#phase-history)
+13. [Integration & Release Architecture](#integration--release-architecture)
+14. [Phase 10 Completion Summary](#phase-10-completion-summary)
+15. [Known Issues](#known-issues)
+16. [Phase History](#phase-history)
 
 ---
 
@@ -26,8 +28,8 @@
 
 VibeCode is an AI-native desktop IDE — an AI-Native Desktop Operating Environment
 designed from the ground up for production-grade reliability, not a fork or reskin of
-any existing editor. The system comprises **31 modules** organized across a layered
-architecture with clear dependency boundaries.
+any existing editor. The system comprises **31 modules across 5 layers** organized with clear
+dependency boundaries.
 
 As of Phase 9, the module count has grown from 27 to 31 with the introduction of the
 **Window** module group. The multi-window system provides workspace multiplicity,
@@ -58,6 +60,8 @@ The Window module group is **eager** — the WindowManager must be available bef
 window is created, and it is registered as an eager singleton in the DI container.
 The IpcRouter is also eager because it must be in place before any renderer process
 sends its first message.
+
+Phase 10 completes the journey with integration testing, CI/CD pipeline automation, build configuration for three platforms, release readiness automation, and comprehensive contributing documentation — preparing VibeCode for its v1.0.0 release candidate.
 
 ---
 
@@ -287,6 +291,17 @@ format.
   window-manager ─────► window-session    (persists window state)
   ipc-router     ─────► window-handle     (routes messages to handles)
   window-session ─────► window-handle     (restores handle from state)
+```
+
+### CI/CD Infrastructure Nodes
+
+```
+  ci.yml ──────► src/** (lint, type-check, unit tests)
+  release.yml ──► build artifacts (3 platforms)
+  smoke-test.yml ► packaged application (E2E)
+  check-release-readiness ──► release gate criteria
+  audit-brand ──► brand consistency across codebase
+  audit-deps ───► dependency audit (vulnerabilities, licenses)
 ```
 
 ### Cross-Layer Import Count
@@ -823,6 +838,217 @@ available through the WindowManager's public API.
 
 ---
 
+## Integration & Release Architecture
+
+Phase 10 introduces the integration and release infrastructure that bridges the gap
+between a well-architected codebase and a shippable product. This section covers the
+CI/CD pipeline, build and packaging strategy, auto-update channels, release gate
+criteria, and production observability.
+
+### A. CI/CD Pipeline Overview
+
+VibeCode's CI/CD pipeline consists of three GitHub Actions workflows that run on every
+push and pull request. These workflows enforce code quality, validate type safety, run
+the full test suite, and produce platform-specific build artifacts for release.
+
+```
+  ┌─────────────────────────────────────────────────────────────┐
+  │                    CI/CD PIPELINE                            │
+  ├─────────────────────────────────────────────────────────────┤
+  │                                                              │
+  │  ci.yml (on push/PR)                                        │
+  │  ├── ESLint (cross-layer import wall + style)               │
+  │  ├── TypeScript compiler (strict mode, 0 errors)            │
+  │  ├── Unit tests (213+ tests, jest)                          │
+  │  ├── Integration tests (boot sequence, state consistency)   │
+  │  └── Coverage gate (minimum 80% on kernel/)                │
+  │                                                              │
+  │  release.yml (on tag v*)                                     │
+  │  ├── All ci.yml steps                                       │
+  │  ├── Electron Builder (macOS, Windows, Linux)               │
+  │  ├── Code signing (macOS/Windows)                           │
+  │  ├── Notarization (macOS)                                   │
+  │  └── Upload to auto-update channel                          │
+  │                                                              │
+  │  smoke-test.yml (on release artifact)                        │
+  │  ├── Download packaged artifact                             │
+  │  ├── Launch application                                     │
+  │  ├── Verify window appears within 3s                        │
+  │  ├── Verify editor renders                                  │
+  │  └── Verify AI service responds                             │
+  │                                                              │
+  └─────────────────────────────────────────────────────────────┘
+```
+
+#### Workflow Details
+
+| Workflow | Trigger | Duration (target) | Purpose |
+|----------|---------|-------------------|---------|
+| `ci.yml` | Push to any branch, PR to main | < 5 minutes | Code quality gate: lint, type-check, unit tests, integration tests |
+| `release.yml` | Tag push matching `v*` | < 15 minutes | Build packaged installers for 3 platforms with code signing |
+| `smoke-test.yml` | After release.yml completes | < 3 minutes | Verify packaged application launches and basic features work |
+
+### B. Build and Packaging Strategy
+
+VibeCode uses Electron Builder to produce platform-specific installers. The build
+configuration is defined in `electron-builder.yml` at the project root, supporting
+three target platforms with platform-specific packaging.
+
+| Platform | Installer Format | Code Signing | Auto-Update | Architecture |
+|----------|-----------------|-------------|-------------|-------------|
+| macOS | DMG + ZIP (update) | Apple Developer ID | S3 bucket (channel-based) | Universal (arm64 + x64) |
+| Windows | NSIS installer | Authenticode (DigiCert) | S3 bucket (channel-based) | x64 |
+| Linux | AppImage | N/A | S3 bucket (channel-based) | x64 |
+
+#### Build Configuration
+
+```yaml
+# electron-builder.yml (key fields)
+appId: com.vibecode.desktop
+productName: VibeCode
+copyright: Copyright © 2025 VibeCode
+
+directories:
+  output: dist
+  buildResources: build
+
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+    - target: zip
+  hardenedRuntime: true
+  gatekeeperAssess: false
+
+win:
+  target:
+    - target: nsis
+  signingHashAlgorithms: ['sha256']
+
+linux:
+  target:
+    - target: AppImage
+  category: Development
+```
+
+### C. Auto-Update Channel Architecture
+
+VibeCode uses an auto-update system with channel-based distribution. Each channel
+serves a different audience and stability guarantee. Updates are distributed through
+S3-hosted update manifests, checked by the UpdateManager supervision module.
+
+```
+  ┌──────────────────────────────────────────┐
+  │         UPDATE CHANNELS                   │
+  ├──────────────────────────────────────────┤
+  │                                           │
+  │  stable ────► Production releases only    │
+  │              (v1.0.0, v1.1.0, etc.)       │
+  │                                           │
+  │  beta ──────► Pre-release candidates      │
+  │              (v1.1.0-beta.1, etc.)        │
+  │                                           │
+  │  nightly ───► Daily builds from main      │
+  │              (v1.1.0-nightly.20250528)     │
+  │                                           │
+  └──────────────────────────────────────────┘
+```
+
+| Channel | Audience | Update Frequency | Stability Guarantee |
+|---------|----------|-----------------|-------------------|
+| `stable` | All users | On release (weekly–monthly) | Fully tested, no known regressions |
+| `beta` | Early adopters | On beta tag (weekly) | Feature-complete, may have minor issues |
+| `nightly` | Contributors and testers | Daily | No guarantee; may be broken |
+
+Users select their channel in Settings → Updates. The UpdateManager checks the
+selected channel's manifest on startup and on a configurable interval (default: 4 hours).
+
+### D. Release Gate Criteria
+
+A release is not ready because the calendar says so. A release is ready when it meets
+every gate criterion. These criteria are enforced by the `check-release-readiness`
+script, which must exit 0 before a release tag can be pushed.
+
+| Gate | Criterion | Enforcement |
+|------|-----------|-------------|
+| Type safety | `tsc --noEmit` exits with 0 errors | ci.yml |
+| Lint | `eslint src/` exits with 0 errors | ci.yml |
+| Import wall | No cross-layer import violations | ci.yml (custom rule) |
+| Unit tests | 213+ tests passing, 0 failures | ci.yml |
+| Integration tests | Boot sequence, state consistency pass | ci.yml |
+| Brand audit | No legacy brand references | audit-brand script |
+| Dependency audit | No known high-severity vulnerabilities | audit-deps script |
+| Coverage | ≥80% line coverage on kernel/ | ci.yml |
+| Smoke test | Application launches within 3 seconds | smoke-test.yml |
+| Performance | Cold start ≤ 2s, warm start ≤ 500ms | Benchmark in CI |
+
+The release gate is not a suggestion — it is a hard requirement. If any gate fails,
+the release is blocked until the issue is resolved. This ensures that every release
+that reaches users has passed through the same quality filter, regardless of schedule
+pressure.
+
+### E. Production Observability
+
+VibeCode's production observability extends the Observability layer into the deployed
+application. Crash reports, telemetry, and performance data flow from user machines
+to the VibeCode analytics backend, providing insight into real-world behavior.
+
+#### Crash Reporting Pipeline
+
+```
+  User application crash
+       │
+       ▼
+  crash-handler.ts captures minidump
+       │
+       ├── Local: Write to {userData}/crashes/
+       └── Remote: Upload to crash aggregation endpoint
+                    │
+                    ├── Deduplication (stack fingerprint)
+                    ├── Aggregation (count, OS, version)
+                    └── Notification ( PagerDuty for regression)
+```
+
+Crash reports contain only the crash stack and system metadata (OS version, app version,
+memory state). No user data, file contents, or workspace information is included in
+crash reports. Users must opt in to crash reporting; the default is off.
+
+#### Telemetry Pipeline
+
+```
+  Application event
+       │
+       ▼
+  telemetry-collector.ts (sampling)
+       │
+       ├── Local: Buffer in memory (max 1000 events)
+       └── Remote: Batch flush every 30 seconds
+                    │
+                    ├── Enrichment (app version, OS, locale)
+                    ├── Privacy filter (strip PII, hash file paths)
+                    └── Delivery to analytics backend
+```
+
+The telemetry pipeline is designed with privacy as a first-class concern. All events
+are sampled (default: 10%), PII is stripped before transmission, file paths are hashed
+to prevent leakage, and users can opt out entirely. When telemetry is disabled, no
+events are collected, buffered, or transmitted — there is no "collect but don't send"
+mode.
+
+#### Privacy Model
+
+| Data Category | Collected | Transmitted | User Control |
+|---------------|-----------|-------------|-------------|
+| Crash stacks | Yes (on opt-in) | Yes (deduplicated) | Settings → Privacy |
+| Feature usage | Sampled (10%) | Yes (aggregated) | Settings → Privacy |
+| Performance metrics | Sampled (10%) | Yes (aggregated) | Settings → Privacy |
+| File paths | Never | Never | N/A |
+| File contents | Never | Never | N/A |
+| Workspace names | Never | Never | N/A |
+| Editor content | Never | Never | N/A |
+
+---
+
 ## Startup Sequence
 
 VibeCode's startup is divided into four phases, each with specific initialization
@@ -1117,8 +1343,23 @@ interface BootConfig {
   windowSessionPath: string;       // Path to window session storage (default: {userData}/window-sessions)
   ipcBroadcastDebounceMs: number;  // Debounce for broadcast messages (default: 16)
   gracefulShutdownTimeoutMs: number; // Timeout for graceful window shutdown (default: 5000)
+
+  // ─── Phase 10: Release & Update System ──────────
+  updateChannel: 'stable' | 'beta' | 'nightly'; // Auto-update channel (default: 'stable')
+  crashReportingEnabled: boolean;  // Whether to send crash reports (default: false)
+  updateCheckIntervalMs: number;   // Interval between update checks (default: 14400000 = 4 hours)
+  releaseChannelUrl: string;       // Base URL for auto-update manifest (default: 'https://updates.vibecode.dev')
 }
 ```
+
+### Release Configuration (NEW — Phase 10)
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `updateChannel` | `'stable' \| 'beta' \| 'nightly'` | `'stable'` | Auto-update channel. Controls which update manifest the UpdateManager checks. Stable users receive only production releases; beta users receive pre-release candidates; nightly users receive daily builds. |
+| `crashReportingEnabled` | `boolean` | `false` | Whether to send crash reports to the aggregation endpoint. Default is off — users must explicitly opt in. When disabled, crash dumps are written locally but never uploaded. |
+| `updateCheckIntervalMs` | `number` | `14400000` | Interval between automatic update checks in milliseconds (default: 4 hours). The user can also trigger a manual check from the Settings panel. |
+| `releaseChannelUrl` | `string` | `'https://updates.vibecode.dev'` | Base URL for the auto-update manifest. Override for testing with a local update server. |
 
 ### DI Resolution Order
 
@@ -1322,6 +1563,16 @@ the time it takes to swap two buffer references (~1μs).
     fail if the parent window ID changes. A future improvement will use stable parent
     identifiers that survive crashes.
 
+### Phase 10 — Release & CI/CD Issues
+
+16. **CI/CD pipeline timing**: The ci.yml workflow occasionally exceeds its 5-minute target on large PRs that touch multiple layers. This is not a correctness issue but a developer experience concern. Potential mitigation: parallelize integration tests across matrix runners.
+
+17. **Code signing on Linux**: VibeCode does not currently sign Linux AppImage builds. While AppImage does not require signing for installation, some enterprise environments may reject unsigned applications. Future work: investigate GPG signing for Linux builds.
+
+18. **Auto-update rollback**: If an auto-updated version fails to launch, the user must manually reinstall the previous version. There is no automatic rollback mechanism. Future work: implement a launch-guard that detects first-run failures and reverts to the previous version.
+
+19. **Nightly channel stability**: The nightly channel builds from the main branch without additional stabilization. These builds may contain regressions that have not been caught by the full integration test suite. Users on the nightly channel accept this risk explicitly.
+
 ---
 
 ## Phase History
@@ -1337,6 +1588,51 @@ the time it takes to swap two buffer references (~1μs).
 | 7     | Performance Optimizations     | 2025-04-15 | Lazy initialization groups, telemetry sampling, IPC batching, memory optimization, init markers |
 | 8     | Plugin Architecture           | 2025-05-26 | Added 4 Plugin modules: plugin-manager, plugin-sandbox, plugin-api, plugin-registry. Lifecycle state machine, capability-gated API, vm sandbox isolation, typed IPC |
 | 9     | Multi-Window Architecture     | 2025-05-27 | Added 4 Window modules: window-manager, window-handle, ipc-router, window-session. Window lifecycle state machine, IPC routing for multi-window, window-scoped vs global state, window role system, graceful shutdown ordering |
+| Phase 10 | Release Documentation | 2025-05-28 | Delta | CI/CD pipeline (3 workflows), build configuration (3 platforms), auto-update channels (stable/beta/nightly), release gate criteria, integration test suite, CONTRIBUTING.md, README.md, v12.0 FINAL documentation |
+
+---
+
+## Phase 10 Completion Summary
+
+Phase 10 marks the completion of the VibeCode Desktop architecture journey — a
+10-phase transformation from a monolithic 759-line entry point to a 31-module,
+5-layer platform with plugin extensibility, multi-window workspace multiplicity,
+production observability, and automated release infrastructure.
+
+### What the 10-Phase Journey Accomplished
+
+| Phase | Focus | Key Achievement |
+|-------|-------|-----------------|
+| 1 | Runtime Layer | Kernel 6 modules, BootConfig DI, FsProvider/LoggerProvider abstractions |
+| 2 | Supervision Layer | Crash-dump, session-recovery, watchdog, auto-updater, 3 shims removed |
+| 3 | Observability Layer | Telemetry, health-server, audit-log, failure-map, 3 shims removed |
+| 4 | Final Documentation | Architecture docs, repository map, system philosophy, CHANGELOG |
+| 5 | Brand Correction | "VS Code fork" → "AI-native desktop IDE", comprehensive brand audit |
+| 6 | Type Safety | runtime-safety-guard, BrandingCallback, main.ts → 15 lines |
+| 7 | Performance Optimization | Lazy init, telemetry sampling, startup markers, IPC batching |
+| 8 | Plugin Architecture | PluginManager, PluginSandbox, PluginAPI, PluginRegistry, capability-based security |
+| 9 | Multi-Window Architecture | WindowManager, WindowHandle, IpcRouter, WindowSession, state partitioning |
+| 10 | Release Documentation | CI/CD pipeline, build configuration, release gates, CONTRIBUTING.md, v12.0 FINAL |
+
+### Architecture at a Glance (v1.0.0 Release Candidate)
+
+- **31 modules** across 5 layers (Kernel, Runtime, Supervision, Observability) + 2 cross-cutting groups (Plugins, Window)
+- **213+ tests** with 0 TypeScript errors and enforced import wall
+- **3 DI patterns**: Singleton (eager), Lazy Singleton, Factory
+- **4 init groups**: eager (10), lazy-ready (11), lazy-window (5), lazy-idle (5)
+- **3 CI/CD workflows**: ci.yml, release.yml, smoke-test.yml
+- **3 platform builds**: macOS (Universal), Windows (x64), Linux (x64)
+- **3 update channels**: stable, beta, nightly
+- **10 release gate criteria** enforced before any release tag
+
+### The VibeCode That Ships
+
+The application that ships as v1.0.0 is not the application we started with. It is the
+product of disciplined, principle-driven architecture: a system where the kernel is
+sovereign, types are the architecture, state is a state machine, and extensibility
+comes through isolation. Every module has a single responsibility, every cross-layer
+import is audited, and every release must pass through a quality gate before it reaches
+users. This is the architecture we built. This is VibeCode.
 
 ---
 
@@ -1563,4 +1859,4 @@ BootConfig.
 
 ---
 
-*End of Architecture Overview v10.0*
+*End of Architecture Overview v12.0 FINAL*

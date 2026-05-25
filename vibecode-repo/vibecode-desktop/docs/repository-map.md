@@ -1,7 +1,7 @@
-# Repository Map — v11.0
+# Repository Map — v12.0 FINAL
 
-**Phase 9 — Multi-Window Architecture**
-**Last updated:** 2025-05-27
+**Phase 10 — Release Documentation (FINAL)**
+**Last updated:** 2025-05-28
 
 > VibeCode Desktop IDE — AI-native desktop IDE with platform extensibility and
 > workspace multiplicity.
@@ -15,9 +15,25 @@
 ```
 vibecode-desktop/
 ├── main.ts
+├── README.md                         (Phase 10)
+├── CONTRIBUTING.md                    (Phase 10)
+├── electron-builder.yml               (Phase 10 — build config)
+├── .github/
+│   └── workflows/
+│       ├── ci.yml                     (Phase 10 — lint, type-check, test)
+│       ├── release.yml                (Phase 10 — build & publish)
+│       └── smoke-test.yml             (Phase 10 — E2E verification)
+├── scripts/
+│   ├── check-release-readiness.ts     (Phase 10 — release gate)
+│   ├── audit-brand.ts                 (Phase 10 — brand consistency)
+│   └── audit-deps.ts                  (Phase 10 — dependency audit)
 ├── docs/
+│   ├── architecture-overview.md
+│   ├── repository-map.md
+│   ├── system-philosophy.md
+│   └── CONTRIBUTING.md
 ├── CHANGELOG.md
-├── plugins/                          (installed plugins)
+├── plugins/                           (installed plugins)
 │   ├── example-plugin/
 │   │   └── vibecode-plugin.json
 │   └── ...
@@ -27,13 +43,13 @@ vibecode-desktop/
         ├── runtime/
         ├── supervision/
         ├── observability/
-        ├── plugins/                  (Phase 8)
+        ├── plugins/                   (Phase 8)
         │   ├── plugin-manager.ts
         │   ├── plugin-sandbox.ts
         │   ├── plugin-api.ts
         │   ├── plugin-registry.ts
         │   └── index.ts
-        └── window/                   (NEW — Phase 9)
+        └── window/                    (Phase 9)
             ├── window-manager.ts
             ├── window-handle.ts
             ├── ipc-router.ts
@@ -479,7 +495,89 @@ All modules below `P1 — early` are lazily initialized on first access. The tri
 - **Operational modules** (P0 + P1): 10 (5 critical + 5 early)
 - **Lazy-initialized modules:** 21
 - **Phase 9 additions:** 4 window modules, 6 BootConfig tunables, 5 window roles, 3 environment variables, 2 state partitioning categories
+- **Phase 10 additions:** 9 infrastructure files (3 CI/CD workflows, 1 build config, 3 release scripts, 2 documentation files)
 
 ---
 
-*End of Repository Map v11.0 — Phase 9 Multi-Window Architecture*
+## 15. Release Infrastructure (NEW — Phase 10)
+
+Phase 10 introduces the release infrastructure that automates the path from source
+code to shippable product. This section documents the CI/CD workflows, build
+configuration, release helper scripts, and contributing guidelines.
+
+### CI/CD Workflows
+
+| File | Path | Trigger | Purpose |
+|------|------|---------|---------|
+| `ci.yml` | `.github/workflows/ci.yml` | Push, PR to main | Lint, type-check, unit tests, integration tests, coverage gate |
+| `release.yml` | `.github/workflows/release.yml` | Tag push `v*` | Build installers for 3 platforms, code signing, publish to update channel |
+| `smoke-test.yml` | `.github/workflows/smoke-test.yml` | After release.yml | Download artifact, launch, verify window appears within 3s, verify basic features |
+
+### Build Configuration
+
+| File | Path | Purpose |
+|------|------|---------|
+| `electron-builder.yml` | Project root | Electron Builder configuration: app ID, platform targets, code signing, file associations, auto-update settings |
+
+### Release Helper Scripts
+
+| Script | Path | Purpose |
+|--------|------|---------|
+| `check-release-readiness.ts` | `scripts/check-release-readiness.ts` | Validates all release gate criteria: type safety (0 TS errors), lint (0 warnings), tests (213+ pass), brand audit, dependency audit, coverage (≥80% on kernel/) |
+| `audit-brand.ts` | `scripts/audit-brand.ts` | Scans codebase for legacy brand references ("VS Code fork", "VS Code-grade") and reports violations |
+| `audit-deps.ts` | `scripts/audit-deps.ts` | Runs npm audit for high-severity vulnerabilities and checks license compliance |
+
+### Contributing Documentation
+
+| File | Path | Purpose |
+|------|------|---------|
+| `README.md` | Project root | Project overview, quick start, build instructions, architecture summary |
+| `CONTRIBUTING.md` | `docs/CONTRIBUTING.md` | Development setup, code style, import wall rules, testing requirements, PR checklist, agent collaboration model |
+
+### Release Gate Criteria
+
+The following criteria must ALL pass before a release tag can be pushed. The
+`check-release-readiness` script enforces these gates programmatically.
+
+| Gate | Check | Threshold |
+|------|-------|----------|
+| TypeScript | `tsc --noEmit` | 0 errors |
+| ESLint | `eslint src/` | 0 errors |
+| Import wall | Custom ESLint rule | 0 cross-layer violations |
+| Unit tests | Jest | 213+ passing, 0 failures |
+| Integration tests | Jest | All passing |
+| Brand audit | audit-brand.ts | 0 legacy references |
+| Dependency audit | audit-deps.ts | 0 high-severity vulnerabilities |
+| Coverage | Jest coverage | ≥80% on kernel/ |
+| Smoke test | Application launch | Window visible within 3s |
+| Performance | Benchmark | Cold start ≤ 2s |
+
+### Infrastructure File Count
+
+| Category | Count | Files |
+|----------|-------|-------|
+| CI/CD workflows | 3 | ci.yml, release.yml, smoke-test.yml |
+| Build configs | 1 | electron-builder.yml |
+| Release scripts | 3 | check-release-readiness.ts, audit-brand.ts, audit-deps.ts |
+| Documentation | 2 | README.md, CONTRIBUTING.md |
+| **Total infrastructure** | **9** | — |
+
+---
+
+## 16. Module Count Summary (Updated)
+
+| Subsystem | Modules |
+|-----------|--------|
+| Kernel | 6 |
+| Runtime | 7 |
+| Supervision | 5 |
+| Observability | 5 |
+| Plugins | 4 |
+| Window | 4 |
+| **Application modules** | **31** |
+| Infrastructure files | 9 |
+| **Total (modules + infrastructure)** | **40** |
+
+---
+
+*End of Repository Map v12.0 FINAL — Phase 10 Release Documentation*
